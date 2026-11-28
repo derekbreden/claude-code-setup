@@ -1,0 +1,16 @@
+{
+  "claude-hooks": {
+    "PreToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "/usr/bin/python3 /Users/derekbredensteiner/Developer/claude-code-setup/antigravity/claude-hooks.py PreToolUse", "timeout": 30}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "/usr/bin/python3 /Users/derekbredensteiner/Developer/claude-code-setup/antigravity/claude-hooks.py PostToolUse", "timeout": 90}]}
+    ],
+    "PreInvocation": [
+      {"type": "command", "command": "/usr/bin/python3 /Users/derekbredensteiner/Developer/claude-code-setup/antigravity/claude-hooks.py PreInvocation", "timeout": 30}
+    ],
+    "Stop": [
+      {"type": "command", "command": "/usr/bin/python3 /Users/derekbredensteiner/Developer/claude-code-setup/antigravity/claude-hooks.py Stop", "timeout": 90}
+    ]
+  }
+}

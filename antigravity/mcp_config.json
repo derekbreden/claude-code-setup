@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "hsm": {"command": "/Users/derekbredensteiner/.local/bin/hsm", "args": ["mcp"]}
+  }
+}
