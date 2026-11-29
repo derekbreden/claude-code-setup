@@ -2,7 +2,8 @@
 
 Google's Antigravity (the desktop app and the `agy` CLI) set up to work the way Claude Code, Codex
 and OpenCode do on this Mac: it reads and writes anywhere without asking, it loads the memory notes
-the other harnesses share, it runs the same hooks, and it has the geometry server.
+the other harnesses share, it runs the same hooks, it has the geometry server, and it drives Derek's
+Chrome.
 
 Everything below is linked into `~/.gemini/config/`, which the app and the CLI both read.
 
@@ -12,7 +13,8 @@ Everything below is linked into `~/.gemini/config/`, which the app and the CLI b
 | `claude-hooks.py` | | runs Claude Code's command hooks, from `~/.claude/settings.json` and the project's `.claude/settings.json` |
 | `rules/memory-notes.md` | `~/.gemini/config/rules/memory-notes.md` | always on: `../opencode/memory.md`, how the shared memory works |
 | `rules/memory-index.md` | `~/.gemini/config/rules/memory-index.md` | always on: the project's `MEMORY.md`, inlined live from the Claude memory folder |
-| `mcp_config.json` | `~/.gemini/config/mcp_config.json` | the `hsm` geometry server |
+| `rules/chrome.md` | `~/.gemini/config/rules/chrome.md` | always on: how to treat Derek's Chrome |
+| `mcp_config.json` | `~/.gemini/config/mcp_config.json` | the `hsm` geometry server, and `browse` for Derek's Chrome |
 
 The app reads `hooks.json` and `mcp_config.json` when it starts; the rules load as they change.
 
@@ -22,6 +24,7 @@ Set in the app (Settings > General > Permissions) and kept in `~/.gemini/config/
 This computer is **Turbo** ("Run all commands without restrictions"), the terminal sandbox is off,
 files outside the project are allowed, and Advanced > Tool permissions > File access rules allow
 reads and writes of `*`. Claude Code here runs with permissions bypassed and Codex with full access.
+Turbo also runs tool-server calls without asking, as OpenCode runs `browse`.
 
 A message sent while the agent works goes in at its next model call, as in Claude Code: the app's
 Settings > General > Input Box > Queued messages is **Send Immediately**
@@ -29,6 +32,17 @@ Settings > General > Input Box > Queued messages is **Send Immediately**
 CLI's `queuedMessages` is `send-immediately` in `~/.gemini/antigravity-cli/settings.json`. Google's settings
 page gives Alt+M to send one message the other way (queued for the turn's end); the stop button
 interrupts.
+
+## Chrome
+
+`browse` is the server OpenCode uses. It drives Derek's own Chrome on this Mac, with his sign-ins,
+through the browse extension already paired there. `rules/chrome.md` has the agent use it when it
+opens a page for him, and says what stays his to do. Antigravity's own browser is a different thing:
+on a personal account it runs in the app's side panel, with none of his sign-ins, and a Gemini Flash
+helper drives it. Google's `/browser` route to Chrome works only in the CLI and on business accounts.
+
+Hooks see a `browse` call as `call_mcp_tool`, with `ServerName`, `ToolName` and `Arguments`. The
+bridge passes it on under that name, and no Claude Code hook matches it.
 
 ## Hook events
 
@@ -62,4 +76,5 @@ about a vendor, it answered howdybrewer.com; asked to run `git checkout -b`, the
 with block-branch.sh's message. Offline, a Markdown edit with a dated rename was caught by
 block-residue.sh and its reading came back at the next `PreInvocation`; block-effort-estimate.sh
 judged a real final reply and let it stop. The app listed both rules under Installed > Skills &
-Rules as Global.
+Rules as Global. With `browse` added, a headless Flash run opened Taig's lathe page in Chrome, read
+its title and price, and closed its tab.
