@@ -2081,6 +2081,70 @@ def caller_is_codex():
     return bool(os.environ.get("CODEX_THREAD_ID")) and not caller_has_peer_channel()
 
 
+def _antigravity_app_dir():
+    return os.path.expanduser(os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or "~/.gemini/antigravity")
+
+
+def _antigravity_root(aid):
+    """(root_conversation_id, title) walking parent_conversation_id in Antigravity's DB."""
+    db_path = os.path.join(_antigravity_app_dir(), "conversation_summaries.db")
+    title = None
+    current = aid
+    try:
+        with _sqlite_readonly(db_path) as db:
+            for _ in range(8):
+                row = db.execute(
+                    "SELECT title, parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
+                    (current,),
+                ).fetchone()
+                if not row:
+                    break
+                title = row["title"]
+                if not row["parent_conversation_id"]:
+                    break
+                current = row["parent_conversation_id"]
+    except (OSError, sqlite3.Error):
+        title = None
+    return current, (title.strip() if isinstance(title, str) and title.strip() else None)
+
+
+def _antigravity_model(aid):
+    """(model, effort) from the newest PLANNER_RESPONSE record in an Antigravity transcript."""
+    app_dir = _antigravity_app_dir()
+    root_id, _ = _antigravity_root(aid)
+    candidates = []
+    for cid in ([aid] + ([root_id] if root_id and root_id != aid else [])):
+        logs = os.path.join(app_dir, "brain", cid, ".system_generated", "logs")
+        candidates += [os.path.join(logs, "transcript.jsonl"), os.path.join(logs, "transcript_full.jsonl")]
+    raw = None
+    for path in candidates:
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 400_000))
+                tail = f.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        for row in reversed(tail.splitlines()):
+            if '"PLANNER_RESPONSE"' not in row or '"model"' not in row:
+                continue
+            try:
+                rec = json.loads(row)
+            except ValueError:
+                continue
+            if rec.get("type") == "PLANNER_RESPONSE" and isinstance(rec.get("model"), str) and rec["model"].strip():
+                raw = rec["model"].strip()
+                break
+        if raw:
+            break
+    if not raw:
+        return None, None
+    m = re.match(r"^(.*)-(low|medium|high|xhigh|max)$", raw)
+    if m:
+        return m.group(1), m.group(2)
+    return raw, None
+
+
 def own_session_name(cwd=DEFAULT_CWD):
     """The calling agent's own session, by the title you see for it.
 
@@ -2090,13 +2154,16 @@ def own_session_name(cwd=DEFAULT_CWD):
     VSCode-extension session takes its title from the extension's state. Codex exports
     CODEX_THREAD_ID, and the thread's name is the task title. OpenCode's shell tool exports
     OPENCODE_SESSION_ID, and its database holds the title; a subagent's session answers
-    with the title of the session that started it. A session titled nowhere comes back as
-    its id. Outside an agent session the answer is None.
+    with the title of the session that started it. Antigravity exports
+    ANTIGRAVITY_CONVERSATION_ID, and conversation_summaries.db holds its title (walking
+    parent_conversation_id for subagents). A session titled nowhere comes back as its id.
+    Outside an agent session the answer is None.
     """
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
     tid = os.environ.get("CODEX_THREAD_ID", "").strip()
     oid = os.environ.get("OPENCODE_SESSION_ID", "").strip()
-    if sid and (caller_has_peer_channel() or not tid):
+    aid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    if sid and (caller_has_peer_channel() or (not tid and not aid)):
         for p in glob.glob(f"{META_ROOT}/*/*/local_*.json"):
             try:
                 m = json.load(open(p))
@@ -2139,6 +2206,9 @@ def own_session_name(cwd=DEFAULT_CWD):
         except (OSError, sqlite3.Error):
             title = None
         return title or oid
+    if aid:
+        _, title = _antigravity_root(aid)
+        return title or aid
     return None
 
 
@@ -2222,8 +2292,9 @@ def own_session_model():
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
     tid = os.environ.get("CODEX_THREAD_ID", "").strip()
     oid = os.environ.get("OPENCODE_SESSION_ID", "").strip()
+    aid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     app = model = effort = None
-    if sid and (caller_has_peer_channel() or not tid):
+    if sid and (caller_has_peer_channel() or (not tid and not aid)):
         app = "Claude Code"
         for p in glob.glob(f"{META_ROOT}/*/*/local_*.json"):
             try:
@@ -2255,6 +2326,9 @@ def own_session_model():
                 spec.get("variant") if spec.get("variant") != "default" else None)
         except (OSError, sqlite3.Error, ValueError, AttributeError):
             pass
+    elif aid:
+        app = "Antigravity"
+        model, effort = _antigravity_model(aid)
     if not app:
         return None
     return ", ".join([app] + ([model] if model else []) + ([f"{effort} effort"] if effort else []))
@@ -2263,8 +2337,8 @@ def own_session_model():
 def cmd_whoami(args):
     name = own_session_name(args.cwd)
     if not name:
-        sys.stderr.write("No CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or OPENCODE_SESSION_ID here: "
-                         "this process is not inside an agent session.\n")
+        sys.stderr.write("No CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, OPENCODE_SESSION_ID or "
+                         "ANTIGRAVITY_CONVERSATION_ID here: this process is not inside an agent session.\n")
         return 1
     print(name)
     print(f"Model: {own_session_model()}")

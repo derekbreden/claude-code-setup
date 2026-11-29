@@ -45,7 +45,23 @@ echo "plugin   -> ~/.config/opencode/plugins/claude-hooks"
 echo "plugin   -> ~/.config/opencode/plugins/shell-tools"
 echo "plugin   -> ~/.config/opencode/plugins/inkling-thinking"
 
-# 5) The transcript offload is a LaunchAgent: every hour it moves the transcripts
+# 5) Antigravity discovers global hooks, MCP config, rules and skills under ~/.gemini/config/.
+#    Project-specific MEMORY.md lives inside each project's .agents/rules/memory-index.md so it
+#    stays scoped to that repo rather than loading globally.
+mkdir -p "$HOME/.gemini/config/rules" "$HOME/.gemini/config/skills"
+chmod +x "$REPO/antigravity/claude-hooks.py" 2>/dev/null || true
+ln -sfn "$REPO/antigravity/hooks.json" "$HOME/.gemini/config/hooks.json"
+ln -sfn "$REPO/antigravity/mcp_config.json" "$HOME/.gemini/config/mcp_config.json"
+ln -sfn "$REPO/antigravity/rules/memory-notes.md" "$HOME/.gemini/config/rules/memory-notes.md"
+ln -sfn "$REPO/antigravity/rules/chrome.md" "$HOME/.gemini/config/rules/chrome.md"
+ln -sfn "$REPO/codex/skills/relay" "$HOME/.gemini/config/skills/relay"
+if [ -L "$HOME/.gemini/config/rules/memory-index.md" ]; then
+  rm -f "$HOME/.gemini/config/rules/memory-index.md"
+fi
+echo
+echo "agy      -> ~/.gemini/config/{hooks.json,mcp_config.json,rules/{memory-notes,chrome}.md,skills/relay}"
+
+# 6) The transcript offload is a LaunchAgent: every hour it moves the transcripts
 #    of archived sessions into iCloud Drive and brings back any session that has
 #    returned to the sidebar. The plist is rendered from the tracked template
 #    (launchd resolves nothing itself: no $HOME, no PATH lookup) and

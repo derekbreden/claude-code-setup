@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "hsm": {"command": "/Users/derekbredensteiner/.local/bin/hsm", "args": ["mcp"]},
+    "hsm": {"command": "/Users/derekbredensteiner/.local/bin/hsm", "args": ["mcp", "--root", "/Users/derekbredensteiner/Developer/homesodamachine"]},
     "browse": {"command": "/Users/derekbredensteiner/.local/bin/browse", "args": ["mcp"]}
   }
 }

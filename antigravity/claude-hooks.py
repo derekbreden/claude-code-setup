@@ -12,18 +12,21 @@ Antigravity's JSON arrives on stdin and its answer goes to stdout:
 - PreToolUse: a hook's deny or ask becomes Antigravity's decision, with the hook's reason.
 - PostToolUse: Antigravity takes no answer here, so what a hook says (a block reason or added
   context) waits in this conversation's queue and goes to the model before its next call.
-- PreInvocation: delivers that queue, and when the user's latest message is new, runs the
-  UserPromptSubmit hooks on it and delivers what they add.
-- Stop: the Stop hooks read the turn's last message from a transcript file in Claude Code's
-  record shape, written here from Antigravity's own transcript; a block sends the model back.
+- PreInvocation: delivers that queue, and when a new user turn starts on a root session, runs
+  the UserPromptSubmit hooks on it and delivers what they add.
+- Stop: on a root session ending normally (NO_TOOL_CALL), the Stop hooks read the turn's last
+  message from a transcript file in Claude Code's record shape, written here from Antigravity's
+  own transcript; a block sends the model back. Child subagents share their root's session id
+  for once-per-session guards and skip UserPromptSubmit and Stop.
 """
 import concurrent.futures
+import fcntl
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 
 HOME = os.path.expanduser("~")
@@ -50,27 +53,89 @@ def answer(obj):
 
 # ---- Antigravity's tool calls in Claude Code's names ------------------------------------------
 
+def expand_path(path):
+    return os.path.expanduser(path) if isinstance(path, str) and path else ""
+
+
 def claude_tool(name, args):
     """(Claude Code's tool name, its tool_input) for one of Antigravity's tool calls."""
     a = args or {}
     if name == "run_command":
         return "Bash", {"command": a.get("CommandLine", ""), "description": a.get("toolSummary", "")}
     if name in ("write_file", "write_to_file"):
-        return "Write", {"file_path": a.get("Path") or a.get("TargetFile", ""),
+        return "Write", {"file_path": expand_path(a.get("Path") or a.get("TargetFile", "")),
                          "content": a.get("Content") if "Content" in a else a.get("CodeContent", "")}
     if name == "edit_file":
-        return "Edit", {"file_path": a.get("Path", ""), "old_string": a.get("Target", ""),
+        return "Edit", {"file_path": expand_path(a.get("Path", "")), "old_string": a.get("Target", ""),
                         "new_string": a.get("Replacement", "")}
     if name == "replace_file_content":
-        return "Edit", {"file_path": a.get("TargetFile", ""), "old_string": a.get("TargetContent", ""),
+        return "Edit", {"file_path": expand_path(a.get("TargetFile", "")), "old_string": a.get("TargetContent", ""),
                         "new_string": a.get("ReplacementContent", "")}
     if name == "multi_replace_file_content":
         edits = [{"old_string": c.get("TargetContent", ""), "new_string": c.get("ReplacementContent", "")}
                  for c in (a.get("ReplacementChunks") or []) if isinstance(c, dict)]
-        return "MultiEdit", {"file_path": a.get("TargetFile", ""), "edits": edits}
+        return "MultiEdit", {"file_path": expand_path(a.get("TargetFile", "")), "edits": edits}
     if name in ("read_file", "view_file"):
-        return "Read", {"file_path": a.get("Path") or a.get("AbsolutePath", "")}
+        return "Read", {"file_path": expand_path(a.get("Path") or a.get("AbsolutePath", ""))}
     return name, a
+
+
+# ---- root conversation lookup (share once-per-session state across subagents) -----------------
+
+def app_data_dirs(transcript_path=""):
+    dirs = []
+    if transcript_path:
+        p = os.path.expanduser(transcript_path)
+        marker = os.sep + "brain" + os.sep
+        if marker in p:
+            dirs.append(p.split(marker, 1)[0])
+    env_dir = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    if env_dir:
+        dirs.append(os.path.expanduser(env_dir))
+    dirs += [os.path.join(HOME, ".gemini", "antigravity"),
+             os.path.join(HOME, ".gemini", "antigravity-cli")]
+    seen = []
+    for d in dirs:
+        if d and d not in seen:
+            seen.append(d)
+    return seen
+
+
+def resolve_root(conv_id, transcript_path=""):
+    """(root_conversation_id, is_child) by walking parent_conversation_id in Antigravity's DB."""
+    if not conv_id or conv_id == "none":
+        return conv_id or "none", False
+    for d in app_data_dirs(transcript_path):
+        db_path = os.path.join(d, "conversation_summaries.db")
+        if not os.path.isfile(db_path):
+            continue
+        try:
+            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        except sqlite3.Error:
+            continue
+        try:
+            current = conv_id
+            is_child = False
+            for _ in range(8):
+                row = con.execute(
+                    "SELECT parent_conversation_id, nesting_depth FROM conversation_summaries WHERE conversation_id = ?",
+                    (current,),
+                ).fetchone()
+                if not row:
+                    break
+                parent, depth = row[0], row[1] or 0
+                if depth > 0 or parent:
+                    is_child = True
+                if not parent:
+                    return current, is_child
+                current = parent
+            if is_child:
+                return current, True
+        except sqlite3.Error:
+            continue
+        finally:
+            con.close()
+    return conv_id, False
 
 
 # ---- the hooks Claude Code would run ----------------------------------------------------------
@@ -85,6 +150,7 @@ def settings_files(project):
 
 def commands_for(event, tool, project):
     found = []
+    seen = set()
     for path in settings_files(project):
         try:
             hooks = (json.load(open(path)).get("hooks") or {}).get(event) or []
@@ -100,7 +166,9 @@ def commands_for(event, tool, project):
                     if matcher != tool:
                         continue
             for hook in entry.get("hooks") or []:
-                if hook.get("type", "command") == "command" and hook.get("command"):
+                cmd = hook.get("command")
+                if hook.get("type", "command") == "command" and cmd and cmd not in seen:
+                    seen.add(cmd)
                     found.append(hook)
     return found
 
@@ -198,8 +266,31 @@ def load(kind, session, default):
 
 
 def save(kind, session, value):
-    with open(state_path(kind, session), "w") as fh:
+    path = state_path(kind, session)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as fh:
         json.dump(value, fh)
+    os.replace(tmp, path)
+
+
+def update_pending(conv_id, item=None):
+    """Locked append (item != None) or atomic drain (item is None) of a conversation's queue."""
+    path = state_path("pending", conv_id)
+    with open(path + ".lock", "w") as lock_fh:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX)
+        try:
+            queue = json.load(open(path))
+            if not isinstance(queue, list):
+                queue = []
+        except (OSError, ValueError):
+            queue = []
+        if item is not None:
+            queue.append(item)
+            save("pending", conv_id, queue)
+            return queue
+        if queue:
+            save("pending", conv_id, [])
+        return queue
 
 
 def note(label, text):
@@ -208,13 +299,26 @@ def note(label, text):
 
 # ---- the turn's last message, in Claude Code's transcript shape -------------------------------
 
-def last_reply(transcript_path):
-    """(text, ISO time) of the newest model reply that holds text, read from Antigravity's log."""
+def transcript_candidates(transcript_path, conv_id=""):
     candidates = []
     if transcript_path:
         base = os.path.expanduser(transcript_path)
-        candidates = [base.replace("transcript.jsonl", "transcript_full.jsonl"), base]
-    for path in candidates:
+        candidates += [base.replace("transcript.jsonl", "transcript_full.jsonl"), base]
+    if conv_id and conv_id != "none":
+        for d in app_data_dirs(transcript_path):
+            logs = os.path.join(d, "brain", conv_id, ".system_generated", "logs")
+            candidates += [os.path.join(logs, "transcript_full.jsonl"),
+                           os.path.join(logs, "transcript.jsonl")]
+    seen = []
+    for p in candidates:
+        if p and p not in seen:
+            seen.append(p)
+    return seen
+
+
+def last_reply(transcript_path, conv_id=""):
+    """Text of the newest model reply that holds text, read from Antigravity's log."""
+    for path in transcript_candidates(transcript_path, conv_id):
         try:
             with open(path, errors="replace") as fh:
                 lines = fh.readlines()
@@ -226,13 +330,37 @@ def last_reply(transcript_path):
             except ValueError:
                 continue
             if rec.get("type") == "PLANNER_RESPONSE" and isinstance(rec.get("content"), str) and rec["content"].strip():
-                return rec["content"], rec.get("created_at")
-    return None, None
+                return rec["content"]
+    return None
 
 
-def write_claude_transcript(ctx, text, when):
+def last_user_step_key(transcript_path, conv_id=""):
+    """Monotonic identifier of the newest USER_INPUT step, so identical prompts still reset Stop."""
+    for path in transcript_candidates(transcript_path, conv_id):
+        if path.endswith("transcript_full.jsonl"):
+            continue  # compact transcript.jsonl is much smaller and carries step_index + created_at
+        try:
+            with open(path, errors="replace") as fh:
+                lines = fh.readlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if '"USER_INPUT"' not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if rec.get("type") == "USER_INPUT":
+                return f"{rec.get('step_index')}:{rec.get('created_at', '')}"
+    return None
+
+
+def write_claude_transcript(ctx, text):
     os.makedirs(os.path.dirname(ctx["transcript"]), exist_ok=True)
-    record = {"type": "assistant", "timestamp": when or datetime.now(timezone.utc).isoformat(),
+    # Stamp current UTC time, not PLANNER_RESPONSE.created_at (which is when the step started
+    # before thinking/generation and looks stale to _last_assistant_text.py's 5s freshness check).
+    record = {"type": "assistant", "timestamp": datetime.now(timezone.utc).isoformat(),
               "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
     with open(ctx["transcript"], "w") as fh:
         fh.write(json.dumps(record) + "\n")
@@ -246,25 +374,24 @@ def main():
         data = json.load(sys.stdin)
     except ValueError:
         data = {}
-    session = data.get("conversationId") or "none"
+    conv_id = data.get("conversationId") or "none"
+    transcript_path = data.get("transcriptPath") or ""
+    root_id, is_child = resolve_root(conv_id, transcript_path)
     workspaces = data.get("workspacePaths") or []
     project = workspaces[0] if workspaces else ""
-    ctx = {"session": session, "project": project, "cwd": project or HOME,
-           "transcript": os.path.join(STATE, "transcripts", re.sub(r"[^A-Za-z0-9_.-]", "_", session) + ".jsonl")}
+    cwd = data.get("cwd") or project or HOME
+    ctx = {"session": root_id, "project": project, "cwd": cwd,
+           "transcript": os.path.join(STATE, "transcripts", re.sub(r"[^A-Za-z0-9_.-]", "_", root_id) + ".jsonl")}
 
     if event == "PreToolUse":
         call = data.get("toolCall") or {}
         tool, tool_input = claude_tool(call.get("name", ""), call.get("args"))
-        if tool == "Bash" and (call.get("args") or {}).get("Cwd"):
-            ctx["cwd"] = call["args"]["Cwd"]
         outcomes = fire("PreToolUse", tool, {"tool_name": tool, "tool_input": tool_input}, ctx)
         denies = [o["deny"] for o in outcomes if o.get("deny")]
         asks = [o["ask"] for o in outcomes if o.get("ask")]
         contexts = [o["context"] for o in outcomes if o.get("context")]
         if contexts:
-            queue = load("pending", session, [])
-            queue.append(note(f"{tool} hook:", "\n\n".join(contexts)))
-            save("pending", session, queue)
+            update_pending(conv_id, note(f"{tool} hook:", "\n\n".join(contexts)))
         if denies:
             answer({"decision": "deny", "reason": "\n\n".join(denies)})
         if asks:
@@ -279,42 +406,48 @@ def main():
         outcomes = fire("PostToolUse", tool, extra, ctx)
         notes = [o.get("block") or o.get("context") for o in outcomes if o.get("block") or o.get("context")]
         if notes:
-            queue = load("pending", session, [])
-            queue.append(note(f"{tool} hook:", "\n\n".join(notes)))
-            save("pending", session, queue)
+            update_pending(conv_id, note(f"{tool} hook:", "\n\n".join(notes)))
         answer({})
 
     if event == "PreInvocation":
         steps = []
         prompt = data.get("lastUserInput") or ""
-        seen = load("prompt", session, {})
-        if prompt and prompt != seen.get("text"):
-            save("prompt", session, {"text": prompt})
-            save("stop", session, {"blocks": 0})
-            outcomes = fire("UserPromptSubmit", None, {"prompt": prompt}, ctx)
-            blocks = [o["block"] for o in outcomes if o.get("block")]
-            contexts = [o["context"] for o in outcomes if o.get("context")]
-            if blocks:
-                answer({"injectSteps": [{"systemMessage": {"systemMessage": note("UserPromptSubmit hook:", "\n\n".join(blocks))}}],
-                        "terminationBehavior": "terminate"})
-            if contexts:
-                steps.append({"systemMessage": {"systemMessage": note("UserPromptSubmit hook:", "\n\n".join(contexts))}})
-        queue = load("pending", session, [])
+        if not is_child and prompt:
+            seen = load("prompt", root_id, {})
+            step_key = last_user_step_key(transcript_path, conv_id)
+            is_new = (step_key is not None and step_key != seen.get("step")) or (
+                step_key is None and prompt != seen.get("text"))
+            if is_new:
+                save("prompt", root_id, {"text": prompt, "step": step_key})
+                save("stop", root_id, {"blocks": 0})
+                outcomes = fire("UserPromptSubmit", None, {"prompt": prompt}, ctx)
+                blocks = [o["block"] for o in outcomes if o.get("block")]
+                contexts = [o["context"] for o in outcomes if o.get("context")]
+                if blocks:
+                    answer({"injectSteps": [{"systemMessage": {"systemMessage": note("UserPromptSubmit hook:", "\n\n".join(blocks))}}],
+                            "terminationBehavior": "terminate"})
+                if contexts:
+                    steps.append({"systemMessage": {"systemMessage": note("UserPromptSubmit hook:", "\n\n".join(contexts))}})
+        queue = update_pending(conv_id)
         if queue:
-            save("pending", session, [])
             steps += [{"systemMessage": {"systemMessage": text}} for text in queue]
         answer({"injectSteps": steps} if steps else {})
 
     if event == "Stop":
-        stop = load("stop", session, {"blocks": 0})
-        text, when = last_reply(data.get("transcriptPath"))
+        if is_child:
+            answer({"decision": "stop"})
+        term_reason = data.get("terminationReason")
+        if term_reason and term_reason != "NO_TOOL_CALL":
+            answer({"decision": "stop"})
+        stop = load("stop", root_id, {"blocks": 0})
+        text = last_reply(transcript_path, conv_id)
         if text is None or stop.get("blocks", 0) >= MAX_STOP_BLOCKS:
             answer({"decision": "stop"})
-        write_claude_transcript(ctx, text, when)
+        write_claude_transcript(ctx, text)
         outcomes = fire("Stop", None, {"stop_hook_active": stop.get("blocks", 0) > 0}, ctx)
         blocks = [o["block"] for o in outcomes if o.get("block")]
         if blocks:
-            save("stop", session, {"blocks": stop.get("blocks", 0) + 1})
+            save("stop", root_id, {"blocks": stop.get("blocks", 0) + 1})
             answer({"decision": "continue", "reason": note("Stop hook:", "\n\n".join(blocks))})
         answer({"decision": "stop"})
 

@@ -234,10 +234,11 @@ elif [[ "$classification" == derivable* ]]; then
     exit 0
   fi
   log_status "flagged" "$(jq -nc --arg classification "$classification" --arg raw "$raw_reply" --arg file "$file_path" --arg session "$session_marker" --arg window "$window_log" '{classification: $classification, raw: $raw, file: $file, session: $session, window: $window}')"
-  jq -n --arg repo "$repo_root" '{
+  excerpt=$(printf '%s' "$window" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-220)
+  jq -n --arg repo "$repo_root" --arg file "$file_path" --arg excerpt "$excerpt" '{
     "hookSpecificOutput": {
       "hookEventName": "PostToolUse",
-      "additionalContext": ("The measurement you just wrote is already on disk, and it looks like one \($repo) fabricates, so the hand-written number can drift from the geometry. If this project computes this dimension, go back and write it as a docgen marker — [value](TAG) in the comment or doc, fed from the source constant (see \($repo)/tools/docgen and existing markers, e.g. reservoir.py). If it is an external spec, an imperial equivalent, a fastener size, or a raw measurement, leave it — this fires once per session, not twice.")
+      "additionalContext": ("The measurement you just wrote in \($file) is already on disk, and it looks like one \($repo) fabricates, so the hand-written number can drift from the geometry.\n\nFlagged passage:\n  \($excerpt)\n\nIf this project computes this dimension, go back and write it as a docgen marker — [value](TAG) fed from the source constant. If it is an external spec, an imperial equivalent, a fastener size, or a raw measurement, leave it — this fires once per session, not twice.")
     }
   }'
 else

@@ -33,6 +33,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,8 @@ ICLOUD = (Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
 MIRROR = ICLOUD / "claude" / "projects"
 CODEX = Path.home() / ".codex"
 CODEX_MIRROR = ICLOUD / "codex" / "archived_sessions"
+ANTIGRAVITY = Path.home() / ".gemini" / "antigravity"
+ANTIGRAVITY_MIRROR = ICLOUD / "antigravity" / "brain"
 LOCK = Path.home() / ".config" / "transcript-offload" / "lock"
 MIN_BYTES = 64 * 1024
 SF_DATALESS = 0x40000000  # st_flags bit of a file whose data lives only in iCloud
@@ -183,6 +186,100 @@ def codex(args, cutoff, stamp):
     return failed
 
 
+def antigravity_unarchived():
+    """Root and child conversation ids that are still unarchived in Antigravity's sidebar, or None."""
+    db_path = ANTIGRAVITY / "conversation_summaries.db"
+    if not db_path.is_file():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        try:
+            parents = dict(con.execute(
+                "SELECT conversation_id, parent_conversation_id FROM conversation_summaries").fetchall())
+            archived = {
+                row[0] for row in con.execute(
+                    "SELECT conversation_id FROM conversations_fts GROUP BY conversation_id "
+                    "HAVING MAX(COALESCE(archived, 0)) = 1").fetchall()
+            }
+            all_ids = set(parents.keys())
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    if not all_ids:
+        return None
+    keep = set()
+    for cid in all_ids:
+        cur = cid
+        for _ in range(8):
+            p = parents.get(cur)
+            if not p:
+                break
+            cur = p
+        if cur not in archived:
+            keep.add(cid)
+    return keep
+
+
+def antigravity(args, cutoff, stamp):
+    """Offload idle logs and step outputs of archived Antigravity conversations; restore unarchived ones."""
+    brain = ANTIGRAVITY / "brain"
+    if not brain.is_dir():
+        return 0
+    shown = antigravity_unarchived()
+    if shown is None:
+        return 0
+    moved = moved_bytes = restored = failed = 0
+    for entry in sorted(brain.iterdir()):
+        if not entry.is_dir() or not SESSION.fullmatch(entry.name):
+            continue
+        sysgen = entry / ".system_generated"
+        if not sysgen.is_dir():
+            continue
+        files = []
+        for dirpath, _, names in os.walk(sysgen):
+            for name in names:
+                if name != ".DS_Store":
+                    files.append(Path(dirpath) / name)
+        if entry.name in shown:
+            for f in files:
+                if not (f.is_symlink() and Path(os.readlink(f)).is_relative_to(ANTIGRAVITY_MIRROR)):
+                    continue
+                if args.apply:
+                    try:
+                        restore(f)
+                    except OSError as e:
+                        print(f"  failed  {f}: {e}")
+                        failed += 1
+                        continue
+                restored += 1
+            continue
+        newest = max(map(last_write, files), default=0)
+        if newest >= cutoff:
+            continue
+        todo = [
+            f for f in files
+            if not f.is_symlink() and f.is_file()
+            and (f.suffix == ".jsonl" or f.name == "output.txt" or f.suffix == ".log")
+            and f.stat().st_size >= MIN_BYTES
+        ]
+        for f in todo:
+            size = f.stat().st_size
+            if args.apply:
+                try:
+                    offload(f, ANTIGRAVITY_MIRROR / f.relative_to(brain))
+                except OSError as e:
+                    print(f"  failed  {f}: {e}")
+                    failed += 1
+                    continue
+            moved += 1
+            moved_bytes += size
+    print(f"{stamp} :: antigravity archived sessions {'moved' if args.apply else 'would move'} "
+          f"{moved_bytes / 1e9:.2f} GB in {moved} file(s); "
+          f"{'restored' if args.apply else 'would restore'} {restored} unarchived")
+    return failed
+
+
 def resident(cutoff):
     """iCloud copies still held on this disk that have gone the idle time unwritten."""
     for dirpath, _, names in os.walk(ICLOUD):
@@ -274,6 +371,7 @@ def main():
             moved_bytes += sum(sizes)
 
     failed += codex(args, cutoff, stamp)
+    failed += antigravity(args, cutoff, stamp)
     held = dict(resident(cutoff)) if ICLOUD.is_dir() else {}
     evicted = evicted_bytes = pending = 0
     if args.apply and held:

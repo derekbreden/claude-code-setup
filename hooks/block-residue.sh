@@ -117,6 +117,16 @@ case "$file_path" in
     ;;
 esac
 
+# Skip Antigravity conversation artifacts and scratch files under brain/.
+# They are session deliverables rather than repository prose and must not spend
+# the session's single residue warning before repo edits land.
+case "$file_path" in
+  "$HOME"/.gemini/antigravity/brain/*|"$HOME"/.gemini/antigravity-cli/brain/*)
+    log_status "skipped_artifact" "$(jq -nc --arg file "$file_path" '{file: $file}')"
+    exit 0
+    ;;
+esac
+
 # Skip binary / structured files where residue-prevention doesn't apply.
 case "$file_path" in
   *.dxf|*.png|*.jpg|*.jpeg|*.gif|*.svg|*.pdf|*.bin|*.zip|*.tar|*.gz|*.3mf|*.stl|*.obj|*.json|*.lock|*.toml|*.yaml|*.yml)

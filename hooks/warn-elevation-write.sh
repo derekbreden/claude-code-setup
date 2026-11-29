@@ -19,8 +19,10 @@ session_id=$(printf '%s' "$input" | jq -r '.session_id // "nosession"')
 [[ -n "$file_path" ]] || exit 0
 
 base=$(basename "$file_path")
-if [[ "$base" != "CLAUDE.md" && "$base" != "AGENTS.md" \
-      && "$file_path" != "$HOME/Developer/homesodamachine/calibration/"* ]]; then
+if [[ "$base" != "CLAUDE.md" && "$base" != "AGENTS.md" && "$base" != "GEMINI.md" \
+      && "$file_path" != "$HOME/Developer/homesodamachine/calibration/"* \
+      && "$file_path" != *"/.agents/rules/"*.md \
+      && "$file_path" != "$HOME/.gemini/config/rules/"*.md ]]; then
   exit 0
 fi
 
