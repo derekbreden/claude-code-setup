@@ -23,6 +23,12 @@ This computer is **Turbo** ("Run all commands without restrictions"), the termin
 files outside the project are allowed, and Advanced > Tool permissions > File access rules allow
 reads and writes of `*`. Claude Code here runs with permissions bypassed and Codex with full access.
 
+A message sent while the agent works goes in at its next model call, as in Claude Code: the app's
+Settings > General > Input Box > Queued messages is **Send Immediately**
+(`queuedMessageDeliveryStrategy: MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION` in `config.json`), and the
+CLI's `queuedMessages` is `send-immediately` in `~/.gemini/antigravity-cli/settings.json`. Alt+M sends one
+message the other way (queued for the turn's end); the stop button interrupts.
+
 ## Hook events
 
 | Claude Code event | Antigravity point | What carries over |
