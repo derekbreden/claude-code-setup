@@ -26,8 +26,9 @@ reads and writes of `*`. Claude Code here runs with permissions bypassed and Cod
 A message sent while the agent works goes in at its next model call, as in Claude Code: the app's
 Settings > General > Input Box > Queued messages is **Send Immediately**
 (`queuedMessageDeliveryStrategy: MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION` in `config.json`), and the
-CLI's `queuedMessages` is `send-immediately` in `~/.gemini/antigravity-cli/settings.json`. Alt+M sends one
-message the other way (queued for the turn's end); the stop button interrupts.
+CLI's `queuedMessages` is `send-immediately` in `~/.gemini/antigravity-cli/settings.json`. Google's settings
+page gives Alt+M to send one message the other way (queued for the turn's end); the stop button
+interrupts.
 
 ## Hook events
 
