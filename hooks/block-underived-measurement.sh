@@ -234,7 +234,36 @@ elif [[ "$classification" == derivable* ]]; then
     exit 0
   fi
   log_status "flagged" "$(jq -nc --arg classification "$classification" --arg raw "$raw_reply" --arg file "$file_path" --arg session "$session_marker" --arg window "$window_log" '{classification: $classification, raw: $raw, file: $file, session: $session, window: $window}')"
-  excerpt=$(printf '%s' "$window" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-220)
+  # Quote a match-centered excerpt from the original text so backticked
+  # context around the literal stays readable and long leading context cannot
+  # push the flagged measurement out of the snippet.
+  excerpt=""
+  if [[ "$mode" == "md" ]]; then
+    excerpt=$(printf '%s' "$new_content" | perl -CSD -0777 -ne '
+      my $scan = $_;
+      $scan =~ s/```.*?```/" " x length($&)/gse;
+      $scan =~ s/`[^`\n]+`/" " x length($&)/ge;
+      $scan =~ s/\[[^\]]*\]\([A-Z_][A-Z0-9_]*\)/" " x length($&)/ge;
+      if ($scan =~ /(?:[\x{2300}\x{00F8}\x{00D8}]\s*[0-9]|[0-9][0-9.]*\s*mm|[0-9][0-9.]*\s*\x{00B0}(?!\s?[CFK]))/) {
+        my $s = $-[0] - 100; $s = 0 if $s < 0;
+        my $e = $+[0] + 100; $e = length($_) if $e > length($_);
+        my $span = substr($_, $s, $e - $s);
+        $span =~ s/\s+/ /g;
+        $span =~ s/^ +| +$//g;
+        print substr($span, 0, 220);
+      }' 2>/dev/null || true)
+  fi
+  if [[ -z "$excerpt" ]]; then
+    excerpt=$(printf '%s' "$candidate" | perl -CSD -0777 -ne '
+      if (/(?:[\x{2300}\x{00F8}\x{00D8}]\s*[0-9]|[0-9][0-9.]*\s*mm|[0-9][0-9.]*\s*\x{00B0}(?!\s?[CFK]))/) {
+        my $s = $-[0] - 100; $s = 0 if $s < 0;
+        my $e = $+[0] + 100; $e = length($_) if $e > length($_);
+        my $span = substr($_, $s, $e - $s);
+        $span =~ s/\s+/ /g;
+        $span =~ s/^ +| +$//g;
+        print substr($span, 0, 220);
+      }' 2>/dev/null || true)
+  fi
   jq -n --arg repo "$repo_root" --arg file "$file_path" --arg excerpt "$excerpt" '{
     "hookSpecificOutput": {
       "hookEventName": "PostToolUse",

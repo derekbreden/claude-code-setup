@@ -180,7 +180,8 @@ def run_hook(hook, payload, project):
         env["CLAUDE_PROJECT_DIR"] = project
     try:
         done = subprocess.run(hook["command"], shell=True, input=json.dumps(payload), capture_output=True,
-                              text=True, env=env, cwd=project or HOME, timeout=hook.get("timeout") or 60)
+                              text=True, encoding="utf-8", errors="replace", env=env, cwd=project or HOME,
+                              timeout=hook.get("timeout") or 60)
         return {"code": done.returncode, "stdout": done.stdout, "stderr": done.stderr, "timed_out": False}
     except subprocess.TimeoutExpired:
         return {"code": -1, "stdout": "", "stderr": "", "timed_out": True}

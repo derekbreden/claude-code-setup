@@ -99,22 +99,24 @@ fi
 matched_span=$(printf '%s\n' "$last_text" | grep -oE "$pattern" | head -1 || true)
 log_status "regex_match" "$(jq -nc --arg span "$matched_span" '{matched: $span}')"
 
-# Window: ±800 chars around the first match position. Position-based rather
-# than line-based, so very long unbroken paragraphs still get the match in view.
-# `|| true` because a non-zero awk under `set -e` takes the whole hook down
-# unlogged, and a hook that cannot classify must fail open, not vanish.
-window=$(printf '%s' "$last_text" | awk -v pat="$pattern" '
+# Window: ±800 bytes around the first match position, widened to whitespace so
+# slicing never splits a multi-byte UTF-8 character. LC_ALL=C avoids macOS BSD
+# awk's `towc: multibyte conversion failure` when substr() walks across UTF-8
+# punctuation (e.g. en-dashes). `|| true` keeps the hook fail-open.
+window=$(printf '%s' "$last_text" | LC_ALL=C awk -v pat="$pattern" '
   { full = full $0 "\n" }
   END {
     if (match(full, pat)) {
       start = RSTART - 800
       if (start < 1) start = 1
+      while (start > 1 && substr(full, start-1, 1) !~ /[ \t\r\n]/) start--
       end = RSTART + RLENGTH + 800
       if (end > length(full)) end = length(full)
+      while (end < length(full) && substr(full, end+1, 1) !~ /[ \t\r\n]/) end++
       print substr(full, start, end - start + 1)
     }
   }
-' || true)
+' 2>/dev/null || true)
 
 if [[ -z "$window" ]]; then
   log_status "window_empty" "$(jq -nc --arg span "$matched_span" '{matched: $span}')"
@@ -131,7 +133,7 @@ fi
 # the wrong way, so the span always carries its surrounding words. Empty (and
 # the prompt falls back to no highlight) if extraction fails or the span runs
 # long, which keeps the call byte-identical to the un-highlighted path.
-highlight=$(printf '%s' "$last_text" | awk -v pat="$pattern" '
+highlight=$(printf '%s' "$last_text" | LC_ALL=C awk -v pat="$pattern" '
   { full = full $0 "\n" }
   END {
     if (match(full, pat)) {
@@ -146,7 +148,7 @@ highlight=$(printf '%s' "$last_text" | awk -v pat="$pattern" '
       if (length(span) <= 90) print span
     }
   }
-' || true)
+' 2>/dev/null || true)
 
 api_key_file="$HOME/.claude/anthropic_api_key"
 if [[ ! -f "$api_key_file" ]]; then
