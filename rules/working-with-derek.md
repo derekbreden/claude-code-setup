@@ -2,10 +2,20 @@
 
 ## Visual communication
 
-Derek is a visual learner — prefer a visual whenever it communicates clearer
-than prose. When you capture or generate verification images, share a curated
-set of representative or changed views in the reply (inline thumbnails with
-captions first when supported; clickable gallery or `file://` links at minimum).
+Derek is a visual learner — write for a human who wants to *see* things, not an
+LLM looking up files.
+
+- **Show, don't just describe**: lead with visuals (inline thumbnails, rendered
+  diagrams, screenshots, or interactive views) and keep surrounding prose short
+  and scannable instead of walls of text or code-identifier dumps.
+- **No dead text references**: never talk about an image, render, screenshot,
+  HTML view, or live page only by name or in `` `backticks` ``. Show it inline
+  or give a real clickable link (`[descriptive label](file:///abs/path)` or URL)
+  to the visual itself — Derek does not want to hunt for files on disk.
+- **Link visuals, not code**: Derek wants to see the rendered output, not source
+  files or raw scratch logs (only link code when he asks to read code).
+- **Verify every visual path**: before replying, confirm every embedded or
+  linked image/artifact path actually exists on disk.
 
 ## Working style
 
