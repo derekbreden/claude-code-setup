@@ -307,15 +307,16 @@ Reply with JSON and nothing else:
 }
 
   spans   — verbatim substrings of <edit>, copied exactly, each the smallest
-            piece of text that earns the flag. At most 6. Omit when the verdict
-            is describing.
+            piece of text that earns the flag. At most 6. Empty array [] when
+            the verdict is describing.
   analysis — your own reading, addressed to the agent in second person. Say what
             these spans do to someone reading this file cold. You are one reader
             working from one window into this repo: name where you are unsure,
             and do not write a complete-feeling account of the file — the agent
             still has to look at what you did not name, and an account that
             feels finished is the exact failure the calibration describes. Under
-            250 words. Prose, no headings, no bullet list.
+            250 words. Prose, no headings, no bullet list. Empty string "" when
+            the verdict is describing.
 
 Overturn freely. The pre-filter is tuned to over-fire, and honest present-tense
 description that happens to contain a trigger phrase is describing.'
@@ -330,6 +331,21 @@ opus_body=$(jq -n \
   '{
     model: $model,
     max_tokens: 16000,
+    output_config: {
+      format: {
+        type: "json_schema",
+        schema: {
+          type: "object",
+          properties: {
+            verdict: {type: "string", enum: ["residue", "describing"]},
+            spans: {type: "array", items: {type: "string"}},
+            analysis: {type: "string"}
+          },
+          required: ["verdict", "spans", "analysis"],
+          additionalProperties: false
+        }
+      }
+    },
     messages: [{role: "user", content: (
       $instr
       + "\n\n<calibration>\n" + $cal + "</calibration>\n\n"
@@ -353,15 +369,21 @@ else
     --max-time 55 \
     -d "$opus_body" 2>/dev/null || echo '{}')
 
+  opus_err=$(printf '%s' "$opus_response" | jq -r '.error.type // empty' 2>/dev/null || echo '')
   opus_text=$(printf '%s' "$opus_response" | jq -r '[.content[]? | select(.type == "text") | .text] | join("")' 2>/dev/null || echo '')
   opus_stop=$(printf '%s' "$opus_response" | jq -r '.stop_reason // empty' 2>/dev/null || echo '')
-  # Slice from the first brace to the last, so a fence or a sentence of preamble
-  # around the object doesn't cost the reading.
-  opus_json=$(printf '%s' "$opus_text" | perl -0ne 's/\A[^{]*//s; s/[^}]*\z//s; print' 2>/dev/null || printf '%s' "$opus_text")
+  opus_json="$opus_text"
+  if [[ -n "$opus_json" ]] && ! printf '%s' "$opus_json" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    opus_json=$(printf '%s' "$opus_text" | perl -0ne 's/\A[^{]*//s; s/[^}]*\z//s; print' 2>/dev/null || printf '%s' "$opus_text")
+  fi
 
-  if [[ -z "$opus_json" ]] || ! printf '%s' "$opus_json" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  if [[ -n "$opus_err" ]]; then
+    opus_fail="api_error:$opus_err"
+  elif [[ -z "$opus_json" ]] || ! printf '%s' "$opus_json" | jq -e 'type == "object"' >/dev/null 2>&1; then
     if [[ "$opus_stop" == "max_tokens" ]]; then
       opus_fail="truncated"
+    elif [[ -z "$opus_text" ]]; then
+      opus_fail="empty_response"
     else
       opus_fail="unparseable"
     fi
