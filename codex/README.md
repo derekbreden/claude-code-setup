@@ -18,8 +18,9 @@ Everything global below is linked or rendered into `~/.codex/` by [`../install.s
 ## Hook trust
 
 Codex requires command hooks in `~/.codex/hooks.json` to be trusted once before they run.
-Open `/hooks` in Codex (CLI or desktop) and approve the five `hooks-bridge.py` entries.
-Codex prompts again whenever an approved hook entry changes.
+Open **Settings → Hooks** in Codex Desktop (`⌘,`) — or `/hooks` in the Codex CLI — and
+approve the five `hooks-bridge.py` entries. Codex prompts again whenever an approved hook
+entry changes.
 
 ## Hook events
 
