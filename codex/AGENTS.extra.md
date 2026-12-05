@@ -16,3 +16,8 @@ break a stalled investigation. Read
 `/Users/derekbredensteiner/.codex/ultra-review.md` before starting the review.
 Only the main agent starts subagents. Include that rule in every assignment.
 Each subagent does its own work and reports directly to the main agent.
+
+### Project memory
+
+Tracked public repos under `~/Developer/<project>` keep project memory at
+`~/Developer/harness/memory/projects/<project>/MEMORY.md` (injected by `SessionStart` once hooks are trusted).

@@ -1,5 +1,5 @@
 ---
-description: Deliver a message into another live Claude Code session or Codex task when the user asks you to send it. An agent the user only names, describes or relays is context, not a recipient. The write half of /relay.
+description: Deliver a message into another live Claude Code, Codex, or OpenCode session when the user asks you to send it. An agent the user only names, describes or relays is context, not a recipient. The write half of /relay.
 argument-hint: <target session or task title> — <message to deliver>
 allowed-tools: Bash(python3 ~/Developer/harness/jsonl2md/jsonl2md.py:*), Bash(jsonl2md:*)
 ---
@@ -21,24 +21,27 @@ its own conversation with the user; a message lands there as a turn the user did
 pulls that agent off what the user is saying to it.
 
 1. Resolve the exact target with `jsonl2md board`.
-   The roster includes both runtimes. For an ambiguous title, use its id or `--kind claude|codex`.
-   If the intended target is unclear, ask rather than guessing.
-2. Use a native tool when available: Claude peers use `SendMessage`; Codex tasks use
-   `mcp__codex_app__send_message_to_thread`. The script redirects same-runtime callers to
-   these tools without sending anything. A Claude session in the cloud, or on another
-   machine, is a Claude peer too: the board prints its address (`bridge:session_…`) and
-   `SendMessage` takes it verbatim. Such a session cannot reply here; read its answer with
+   The roster includes all four runtimes (`claude`, `codex`, `opencode`, `antigravity`). For an
+   ambiguous title, use its id or `--kind claude|codex|opencode|antigravity`. If the intended
+   target is unclear, ask rather than guessing.
+2. Use a native tool when available: Claude callers reaching Claude peers use `SendMessage`;
+   Codex callers reaching Codex tasks use `mcp__codex_app__send_message_to_thread`. The script
+   redirects those same-runtime callers without sending anything. A Claude session in the cloud,
+   or on another machine, is a Claude peer too: the board prints its address (`bridge:session_…`)
+   and `SendMessage` takes it verbatim. Such a session cannot reply here; read its answer with
    `/relay` or `jsonl2md.py delta "<title>"`.
-3. For cross-runtime delivery, run:
+3. For cross-runtime delivery or OpenCode targets, run:
 
    ```sh
-   jsonl2md send "<target>" "<message>" --from "<your task title>"
+   jsonl2md send "<target>" "<message>" --from "<your session title>"
    ```
 
-   If a suggested native tool is unavailable, `--force-relay` selects the live script
-   transport. It steers an active Codex task or starts an idle task, and submits directly
-   to Claude's peer receiver, which wakes an idle session. The target must be open in its
-   running desktop runtime.
+   If a suggested native tool is unavailable, `--force-relay` selects the live script transport.
+   It steers an active Codex task or starts an idle task, submits directly to Claude's peer
+   receiver (waking an idle session), and posts a steering prompt to OpenCode's running
+   background service (`session.prompt`). The target runtime must already be running.
+   Antigravity conversations are read-only (live send is not supported yet; `send` returns an
+   explicit error and queues nothing).
 4. Report the actual result. Acceptance is not a read receipt. A disconnected receiver fails
    the send; nothing is silently queued. Exit status 2 means the outcome is unknown: inspect
    the receiver before retrying. Do not repeat an accepted send while waiting for an answer.
@@ -46,7 +49,8 @@ pulls that agent off what the user is saying to it.
 ## Replies
 
 Add `--reply-to "<your own id or exact title>"` when you need an answer. A stable id is preferable
-when titles may change. The reply follows the same live routes. Continue independent work while
+when titles may change. The reply follows the same live routes (omit `--reply-to` if you are
+running in Antigravity, which cannot receive live sends yet). Continue independent work while
 waiting. A reply does not itself need to request another reply.
 
 When a message from another agent asks you something, answer that question through the route it

@@ -17,8 +17,8 @@ import unittest
 from unittest.mock import patch
 
 import jsonl2md as relay
-from live_relay import (DeliveryError, cloud_envelope, cloud_ids, send_claude, send_cloud, receiver_mode,
-                        send_codex)
+from live_relay import (DeliveryError, cloud_envelope, cloud_ids, opencode_service_url,
+                        receiver_mode, send_claude, send_cloud, send_codex, send_opencode)
 import http.server
 
 
@@ -296,6 +296,29 @@ class DeliveryPolicyTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("unknown", output)
 
+    def test_opencode_send_success_and_uncertain(self):
+        target = {"kind": "opencode", "id": "ses_abc", "label": "OC Target"}
+        rc, output = self.send(
+            resolve_any_target=lambda *a: target,
+            send_opencode=lambda sid, text: {"status": "submitted", "messageId": "msg_1", "session": sid, "delivery": "steer"},
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn('"messageId": "msg_1"', output)
+
+        def fail(*args, **kw):
+            raise DeliveryError("timed out", uncertain=True)
+        rc, output = self.send(resolve_any_target=lambda *a: target, send_opencode=fail)
+        self.assertEqual(rc, 2)
+        self.assertIn("unknown", output)
+
+    def test_antigravity_send_is_certain_unsupported_error(self):
+        target = {"kind": "antigravity", "id": "agy-1", "label": "AGY Target"}
+        rc, output = self.send(resolve_any_target=lambda *a: target)
+        self.assertEqual(rc, 1)
+        self.assertIn("not supported yet", output)
+        self.assertIn("export-antigravity-session", output)
+        self.assertIn("Nothing was queued", output)
+
 
 class CloudRelayTests(unittest.TestCase):
     """The cloud transport against a local HTTP receiver: one POST, byte-exact."""
@@ -450,6 +473,112 @@ class ReceiverClassTests(unittest.TestCase):
         self.assertIn('from-mode="prompting"', cloud_envelope("x", "S", "prompting"))
         with self.assertRaises(ValueError):
             cloud_envelope("x", "S", "auto")
+
+
+class OpenCodeRelayTests(unittest.TestCase):
+    """OpenCode live delivery against an isolated fake opencode-cli script."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="oc-relay-test-", dir="/tmp")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.log = self.root / "calls.jsonl"
+
+    def make_cli(self, *, status_rc=0, status_out="http://127.0.0.1:49374\n",
+                 api_rc=0, api_out="", api_err="", api_sleep=0.0):
+        script = self.root / "fake-opencode-cli"
+        cfg = json.dumps({
+            "log": str(self.log),
+            "status_rc": status_rc,
+            "status_out": status_out,
+            "api_rc": api_rc,
+            "api_out": api_out,
+            "api_err": api_err,
+            "api_sleep": api_sleep,
+        })
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            f"cfg = json.loads({cfg!r})\n"
+            "with open(cfg['log'], 'a') as fh:\n"
+            "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1:3] == ['service', 'status']:\n"
+            "    sys.stdout.write(cfg['status_out'])\n"
+            "    sys.exit(cfg['status_rc'])\n"
+            "if cfg['api_sleep']:\n"
+            "    time.sleep(cfg['api_sleep'])\n"
+            "sys.stdout.write(cfg['api_out'])\n"
+            "sys.stderr.write(cfg['api_err'])\n"
+            "sys.exit(cfg['api_rc'])\n"
+        )
+        script.chmod(0o755)
+        return str(script)
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines() if line.strip()]
+
+    def test_submits_steer_prompt_to_running_service(self):
+        reply = json.dumps({"data": {"id": "msg_01abc", "sessionID": "ses_xyz", "delivery": "steer"}})
+        cli = self.make_cli(api_out=reply)
+        self.assertEqual(opencode_service_url(cli), "http://127.0.0.1:49374")
+        receipt = send_opencode("ses_xyz", "Agent message from test\n\nHi", cli=cli, timeout=2)
+        self.assertEqual(receipt, {
+            "status": "submitted",
+            "messageId": "msg_01abc",
+            "session": "ses_xyz",
+            "delivery": "steer",
+        })
+        api_call = self.calls()[-1]
+        self.assertEqual(api_call[:4], ["api", "session.prompt", "--param", "sessionID=ses_xyz"])
+        self.assertEqual(api_call[4], "-d")
+        self.assertEqual(json.loads(api_call[5]), {"text": "Agent message from test\n\nHi", "delivery": "steer"})
+
+    def test_stopped_service_never_calls_api_or_starts_server(self):
+        cli = self.make_cli(status_rc=1, status_out="")
+        with self.assertRaises(DeliveryError) as caught:
+            send_opencode("ses_xyz", "Hi", cli=cli, timeout=2)
+        self.assertFalse(caught.exception.uncertain)
+        self.assertEqual(self.calls(), [["service", "status"]])
+
+    def test_404_not_found_is_certain_failure(self):
+        cli = self.make_cli(
+            api_rc=1,
+            api_out='{"_tag":"SessionNotFoundError","message":"Session not found: ses_missing"}\n',
+            api_err="HTTP 404 Not Found\n",
+        )
+        with self.assertRaises(DeliveryError) as caught:
+            send_opencode("ses_missing", "Hi", cli=cli, timeout=2)
+        self.assertFalse(caught.exception.uncertain)
+        self.assertIn("Session not found: ses_missing", str(caught.exception))
+
+    def test_500_server_error_is_uncertain(self):
+        cli = self.make_cli(api_rc=1, api_err="HTTP 502 Bad Gateway\n")
+        with self.assertRaises(DeliveryError) as caught:
+            send_opencode("ses_xyz", "Hi", cli=cli, timeout=2)
+        self.assertTrue(caught.exception.uncertain)
+
+    def test_timeout_after_launch_is_uncertain(self):
+        cli = self.make_cli(api_sleep=0.8)
+        with self.assertRaises(DeliveryError) as caught:
+            send_opencode("ses_xyz", "Hi", cli=cli, timeout=0.3)
+        self.assertTrue(caught.exception.uncertain)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_malformed_or_missing_id_response_is_uncertain(self):
+        cli = self.make_cli(api_out='{"data": {}}')
+        with self.assertRaises(DeliveryError) as caught:
+            send_opencode("ses_xyz", "Hi", cli=cli, timeout=2)
+        self.assertTrue(caught.exception.uncertain)
+
+    def test_missing_cli_is_certain_failure(self):
+        with patch.dict(os.environ, {"OPENCODE_CLI": ""}, clear=False), \
+                patch("live_relay.OPENCODE_CLI_CANDIDATES", ()), \
+                patch("live_relay.shutil.which", return_value=None), \
+                self.assertRaises(DeliveryError) as caught:
+            send_opencode("ses_xyz", "Hi", timeout=2)
+        self.assertFalse(caught.exception.uncertain)
 
 
 if __name__ == "__main__":

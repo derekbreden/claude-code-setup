@@ -1,13 +1,14 @@
 ---
 name: relay
-description: Read another agent's full transcript, or send a message into one, across both runtimes on this machine — Codex tasks and Claude Code sessions. Use when the user asks to relay, to read an entire/full task or session, to see only what they and the agent said, or asks you to tell, ask or coordinate with another agent. An agent the user only names, describes or relays is context, not a recipient. Not for a quick status snapshot of your own work.
+description: Read another agent's full transcript, or send a message into one, across all four runtimes on this machine — Claude Code, Codex, OpenCode, and Antigravity. Use when the user asks to relay, to read an entire/full task or session, to see only what they and the agent said, or asks you to tell, ask or coordinate with another agent. An agent the user only names, describes or relays is context, not a recipient. Not for a quick status snapshot of your own work.
 ---
 
 # Relay
 
-Two runtimes work this machine: **Codex tasks** (you) and **Claude Code sessions**. Use native
-messaging when the caller can reach the target that way. The script provides transcript
-exports, a shared roster, and live delivery across the two runtimes.
+Four runtimes share this machine: **Claude Code**, **Codex**, **OpenCode**, and
+**Antigravity**. Use a native same-runtime tool when your own harness exposes one for the
+target; use `jsonl2md` for the unified roster, clean transcript exports across all four
+runtimes, and live cross-runtime delivery.
 
 ```sh
 J=~/Developer/harness/jsonl2md/jsonl2md.py
@@ -15,49 +16,43 @@ J=~/Developer/harness/jsonl2md/jsonl2md.py
 
 ## Who is here
 
-For a known Codex task, use `mcp__codex_app__list_threads` to resolve its exact title to a
-`threadId` and `hostId`. If the runtime is unknown, or the title is absent there, use the
-shared roster before concluding the agent is missing:
+Check the shared roster across all four runtimes before concluding an agent is missing:
 
 ```sh
 python3 $J board
 ```
 
-The `RUNTIME` column is the thing to read. **A title in one runtime does not exist in the other**
-— "C14" may be a Claude session while "C14 2" is your own task. If `list-codex-sessions` cannot
-find a title, that is not evidence the session is missing; it is evidence the title belongs to
-the other runtime. Check `board` before reporting anything absent.
+Pass `--cwd <path>` when the session lives in another project.
+
+Read the `RUNTIME` and `STATUS` columns. **Each runtime has its own roster** — a title absent
+from one runtime can live in another, and a title can exist in more than one runtime at once.
+Check `board` before reporting anything absent.
 
 ## Reading a transcript
 
-Match an **exact** title. If a title is absent or ambiguous, show the candidates instead of
-guessing.
+Match an **exact** title (or a session/task/conversation id). If a title is absent or
+ambiguous, show the candidates instead of guessing.
 
-A Claude Code session:
+| Runtime | List | Full export (prints `.md` path) | Tail to stdout |
+| --- | --- | --- | --- |
+| Claude Code | `python3 $J list-sessions` | `python3 $J export-session "<title>" --out /tmp` | `python3 $J delta "<title>" --tail 40` |
+| Codex | `python3 $J list-codex-sessions` | `python3 $J export-codex-session "<title>" --out /tmp` | `python3 $J export-codex-session "<title>" --tail 40` |
+| OpenCode | `python3 $J list-opencode-sessions` | `python3 $J export-opencode-session "<title>" --out /tmp` | `python3 $J export-opencode-session "<title>" --tail 40` |
+| Antigravity | `python3 $J list-antigravity-sessions` | `python3 $J export-antigravity-session "<title>" --out /tmp` | `python3 $J export-antigravity-session "<title>" --tail 40` |
 
-```sh
-python3 $J list-sessions
-python3 $J export-session "<exact title>" --out /tmp     # prints the .md path it wrote
-python3 $J delta "<exact title>" --tail 40               # just the last 40 exchanges, to stdout
-```
-
-One of your own Codex tasks:
-
-```sh
-python3 $J list-codex-sessions
-python3 $J export-codex-session "<exact title>" --out /tmp
-python3 $J export-codex-session "<exact title>" --tail 40
-```
+OpenCode and Antigravity list and export verbs also accept `--all-projects` when a
+conversation lives outside `--cwd`.
 
 Read the emitted Markdown **completely**. If it exceeds one file read, continue in sequential
 chunks until EOF. Do not substitute a summary, a tail, or a claimed representative sample when
 the user asked for the entire conversation. To carry a long transcript whole rather than only
-its end, add `--compact` to either verb: the user's own turns come through intact and each run
-of agent messages is cut in the middle, marked with what it removed.
+its end, add `--compact` to any export or `delta` command: the user's own turns come through
+intact and each run of consecutive agent turns is cut in the middle, marked with what it
+removed.
 
-The export contains every user-authored message and every visible agent message in order. It
-omits reasoning, commands, tool calls and outputs, developer/system context, and peer-task
-delivery envelopes.
+Every export contains user-authored messages and visible agent prose in order. Reasoning,
+thinking blocks, commands, tool calls and outputs, developer/system context, synthetic
+updates, and peer delivery envelopes are omitted.
 
 ## When to send
 
@@ -66,13 +61,13 @@ to Readiness", "coordinate with Snap fits", and a yes to your own "May I message
 asks. Each covers the agent and the exchange it names, not later work.
 
 Everything else the user says about another agent is context: "your peer 'Readiness' is working
-on the PCB move", a relay of its transcript, a note on whose files those are. The user is telling
-you what else is going on so you can work with them, not handing you a channel, and a "don't
-message it" holds for the whole task, whatever you find later. When something you find matters to
-another agent — you are about to commit a file it is mid-edit in, you found the bug it is hunting
-— tell the user and let them decide whether it goes further. Each agent is in its own conversation
-with the user; a message lands there as a turn the user did not write and pulls that agent off
-what the user is saying to it.
+on the PCB move", a relay of its transcript, a note on whose files those are. The user is
+telling you what else is going on so you can work with them, not handing you a channel, and a
+"don't message it" holds for the whole session, whatever you find later. When something you find
+matters to another agent — you are about to commit a file it is mid-edit in, you found the bug
+it is hunting — tell the user and let them decide whether it goes further. Each agent is in its
+own conversation with the user; a message lands there as a turn the user did not write and pulls
+that agent off what the user is saying to it.
 
 When a message from another agent asks you something, answer that question through the route it
 gives. The answer is the whole exchange: no acknowledgement follows it, and a correction, a status
@@ -82,52 +77,53 @@ or a request of your own goes to the user first.
 
 Choose the first available route that reaches the resolved target:
 
-- **A subagent in your current team:** use `collaboration.send_message` with its agent id or
-  task name. This channel does not address separate Codex tasks by their thread ids.
-- **A separate Codex task:** use `mcp__codex_app__send_message_to_thread` with the `threadId`
-  and `hostId` returned by `list_threads`. Omit model and thinking overrides. Put the sender
-  in the prompt, for example `From Funnel mold: the user asks which cavity depth your H2C
-  job printed.` This is a user-visible follow-up in the receiving task.
-- **A Claude session reachable through the caller's native peer channel:** use `SendMessage`.
-  A Codex caller reaches that same live receiver with the script below.
-- **Cross-runtime or no native tool available:** use the script below. It steers an active
-  Codex task or starts an idle task, and submits directly to a Claude peer receiver, which
-  wakes an idle session. The target must be open in its running desktop runtime.
-- **A Claude session in the cloud, or on another machine:** the same script verb. The board
-  lists it with what it is; the script posts the message to its cloud record, the way the
-  CLI's own peer messaging does. It cannot answer you through the relay: read its reply in
-  its own transcript with `delta`.
+- **A subagent inside your own session:** use your harness's native subagent messaging tool
+  (`send_message`, `SendMessage`, `collaboration.send_message`). Those channels only address
+  subagents in your own tree, not separate top-level conversations.
+- **Claude caller → Claude target:** use `SendMessage` with the address shown by `board`
+  (peer name for a local session, `bridge:session_…` for a cloud or remote session).
+- **Codex caller → Codex task:** resolve `threadId` and `hostId` with
+  `mcp__codex_app__list_threads` and send via `mcp__codex_app__send_message_to_thread`
+  (omitting model and thinking overrides, and identifying yourself in the prompt).
+- **Cross-runtime delivery, OpenCode targets, or when a native tool is unavailable:** use
+  `jsonl2md send`:
 
 ```sh
-python3 $J send "<exact title>" "<message>" --from "<your own task name>"
+python3 $J send "<exact title or id>" "<message>" --from "<your session title>"
 ```
 
-The script redirects Codex-to-Codex callers to native task messaging, just as it redirects
-Claude callers when a Claude target has a peer address. A redirect sends nothing. If the
-named native tool is unavailable in the caller's actual tool list, `--force-relay` selects
-the live script transport. A failed live send does not create a delayed queue. Exit status
-2 means delivery is uncertain: inspect the receiver before retrying. Never repeat an accepted
-send just because the receiver has not answered yet.
+How `jsonl2md send` delivers by target runtime:
 
-A title that exists in **both** runtimes is refused rather than guessed; pass `--kind claude` or
-`--kind codex` to say which. A cloud record's id works as a title in every spelling
-(`cse_…`, `session_…`, `bridge:session_…`).
+| Target runtime | Transport | Behavior |
+| --- | --- | --- |
+| Claude Code (local) | Authenticated peer socket (`~/.claude/sessions/<pid>.json`) | Enqueues input and wakes an idle session; target must be open |
+| Claude Code (cloud / remote) | Cloud sessions events API | Posts a cross-session event; read replies via `delta` |
+| Codex | Desktop IPC router (`~/.codex/ipc/ipc.sock`) | Steers an active task or starts an idle turn |
+| OpenCode | Running background service (`opencode-cli api session.prompt`) | Steers an active turn or wakes an idle session; fails if service is stopped |
+| Antigravity | Read-only (no live send API) | Fails cleanly without queuing; read transcripts with `export-antigravity-session` |
+
+Same-runtime Claude→Claude and Codex→Codex calls redirect to the native tool without sending;
+pass `--force-relay` when that native tool is unavailable in your tool list. A failed live send
+never queues for later delivery. Exit status 2 means delivery is uncertain: inspect the receiver
+before retrying. Never repeat an accepted send while waiting for an answer.
+
+A title that exists in more than one runtime fails loud rather than guessing; pass
+`--kind claude|codex|opencode|antigravity` or a stable id to disambiguate. Cloud record ids work
+in every spelling (`cse_…`, `session_…`, `bridge:session_…`).
 
 No route shares your conversation history. Lead with the fact that changes what the receiver
 does, and identify agent-authored messages as coming from the agent.
 
 ### If you want an answer back
 
-For native task messaging, include your own task title and `threadId` in the prompt when you
-need a reply, plus `hostId` when supplied. The receiver uses the same native tool to answer.
-Continue independent work while waiting; sending is not evidence the receiver has read it.
-
-With the script, **`--reply-to` is your OWN address, not the target's**. Prefer your stable
-task id; an exact, unambiguous title also works:
+With `jsonl2md send`, **`--reply-to` is your OWN address, not the target's**. Prefer your stable
+id; an exact, unambiguous title also works:
 
 ```sh
-python3 $J send "<target>" "<message>" --from "C14 2" --reply-to "C14 2"
+python3 $J send "<target>" "<message>" --from "<your title>" --reply-to "<your id or title>"
 ```
 
-Live replies enter the active turn or wake the idle receiver. Continue independent work while
-waiting. A reply does not itself need `--reply-to`.
+If you are an Antigravity conversation (which cannot receive live `send` replies yet), omit
+`--reply-to` or read the receiver's reply back from its transcript after it responds. Continue
+independent work while waiting; acceptance is not evidence the receiver has read the message. A
+reply does not itself need `--reply-to`.

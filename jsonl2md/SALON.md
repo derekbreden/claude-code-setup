@@ -1,131 +1,100 @@
 # Relaying context between sessions
 
-A shortcut for pulling one Claude Code session's conversation into another, so you can run
-several long-lived sessions — some deliberately adversarial — and route context between
-them at your discretion. **You** are the switchboard.
+Pull one agent session's spoken transcript into another, or send a live message across
+**Claude Code**, **Codex**, **OpenCode**, and **Antigravity**. You decide what context
+crosses, when, and to which session.
 
-This is not agent-to-agent orchestration. A2A / MCP / "agent-as-tool" all exist to let one
-agent call another *without* a human in the routing loop. This is the inverse: the sessions
-never address each other; you decide what context crosses, when, and to which thread. The
-closest old idea is the **blackboard** — independent workers that share a medium, with a
-control component deciding who reads what. You are that control component.
+## Four runtimes, one board
 
-## Two runtimes, one address space
-
-Codex tasks and Claude Code sessions both work this tree, and each ships a channel for
-talking to *its own kind* — Claude's `SendMessage` peer channel, Codex's `codex_delegation`
-envelope. Neither one crosses. So the relay is what crosses, and it does it by being the
-one place that knows both rosters:
+Claude Code sessions, Codex tasks, OpenCode sessions, and Antigravity conversations each keep
+their own roster. `board` lists all four together:
 
 ```sh
 jsonl2md.py board
 ```
 
 ```
-RUNTIME  TITLE            REACH IT WITH                       LAST
-claude   C14              SendMessage to: C14                 2026-08-28 00:24
-claude   Clearances       send "Clearances"                   2026-08-27 20:57
-codex    C14 2            send "C14 2"                        2026-08-27 23:28
-codex    Storage          send "Storage"                      2026-08-23 01:32
+RUNTIME      STATUS   TITLE              REACH IT WITH                            LAST
+claude       working  C14                SendMessage to: C14                      2026-12-04 18:24
+codex        -        Cold core          send "Cold core"                         2026-12-04 14:55
+opencode     idle     Fitted clearances  send "Fitted clearances"                 2026-12-04 15:53
+antigravity  working  Repo Overview      (read-only: export-antigravity-session)  2026-12-04 19:39
 ```
 
-The `RUNTIME` column is the whole point. Before it existed, an agent that could not find a
-title in its own roster concluded the session did not exist — which is exactly what happened
-the first time a Codex task was asked to read a Claude session, and it reported the title
-missing rather than looking in the other runtime.
+**Reading** any runtime exports clean spoken-text Markdown, with `--tail K` and `--compact [N]`:
 
-**Reading** either one is the same two verbs with a different spelling: `export-session` /
-`delta` for Claude, `export-codex-session` for Codex, both with `--tail K` and `--compact`.
-
-**Writing** is one verb for both. `send` resolves the title on the board and picks the
-transport from the runtime it lands in:
-
-| target | transport | when it arrives |
+| Runtime | List | Export |
 | --- | --- | --- |
-| Claude session on this machine | its native peer socket (`~/.claude/sessions/<pid>.json`) | now: it wakes an idle session |
-| Claude session in the cloud, or on another machine | one cross-session event posted to its cloud record, the request the CLI's own `SendMessage` makes | now, through Anthropic's servers |
-| Codex task | the desktop app's IPC: steer the active turn, or start one | now |
+| Claude Code | `list-sessions` | `export-session "<title>"` / `delta "<title>"` |
+| Codex | `list-codex-sessions` | `export-codex-session "<title>"` |
+| OpenCode | `list-opencode-sessions` | `export-opencode-session "<title>"` |
+| Antigravity | `list-antigravity-sessions` | `export-antigravity-session "<title>"` |
 
-A handful of titles exist in *both* rosters — "Manager", "Build", "Relay". `send` refuses
-those rather than picking the runtime it happened to check first; `--kind claude|codex`
-settles it.
+**Writing** resolves the target across all four rosters and selects its transport:
 
-A message to a session or task on this machine carries its own framing: who sent it, when,
-and, given `--reply-to`, the literal shell command that reaches the sender back. That command
-is this same script, which is what closes the loop: the answer comes back over the same live
-routes.
+| Target | Transport | Behavior |
+| --- | --- | --- |
+| Claude session on this machine | Native peer socket (`~/.claude/sessions/<pid>.json`) | Enqueues input and wakes an idle session |
+| Claude session in the cloud, or on another machine | Cross-session event posted to its cloud record | Delivered through Anthropic's servers |
+| Codex task | Desktop app IPC router (`~/.codex/ipc/ipc.sock`) | Steers an active turn or starts an idle turn |
+| OpenCode session | Running background service (`opencode-cli api session.prompt`) | Steers an active turn or wakes an idle session |
+| Antigravity conversation | Read-only (no live send API) | Fails cleanly; read with `export-antigravity-session` |
 
-## Pull, not push
+A title present in more than one runtime fails loud; pass
+`--kind claude|codex|opencode|antigravity` or a stable id to disambiguate.
 
-The obvious mechanism — injecting a turn into another live session (`send_message`) — is a
-dead end here: it is disabled whenever you run with **bypass permissions on**, which is
-always. So the relay is a **pull**, not a push:
+A message sent to a local target carries the sender label, UTC send time, and — when
+`--reply-to` is passed — the literal `jsonl2md.py send` command to reach the sender back.
 
-> Go to the session that needs the context and bring the other session's clean transcript
-> into it.
+## Pulling a transcript
 
-`/relay <source title>`, run in the **destination** session, renders the **source**
-session's clean transcript with jsonl2md and reads it in — from either runtime. One step. No messaging, no
-confirmation dialog, no idle-session problem — it's just a local tool reading a local file,
-so it works in bypass mode where `send_message` cannot.
+In the destination session, invoke `/relay <source title>` (Claude Code) or the shared `relay`
+skill (Codex, OpenCode, Antigravity). It looks up the source on `board`, renders its spoken
+transcript to Markdown, and reads it into the current session.
 
 ```
-/relay PCB Viewer     # pull PCB Viewer's clean transcript into here
-/relay Adversary      # bring the adversarial thread's reasoning over to weigh it
+/relay PCB Viewer
+/relay Adversary
 ```
 
-## Under the hood
+## Sources on disk
 
-A session running on this machine is a file on this disk, and reading it costs nothing; a
-session running on Anthropic's machines — one started in the Code section of the desktop
-app — has its title and its transcript only on the server, so that one is fetched. The grant
-for that is the desktop app's own: it signs the Code tab in and keeps a Claude Code token
-fresh in its encrypted cache, which is read as-is (never refreshed from here, which would
-rotate it underneath the app); the Keychain grant a terminal `claude` signs in with is the
-fallback. Either way the verbs are the same:
+- **Claude Code:** desktop metadata under
+  `~/Library/Application Support/Claude/claude-code-sessions/`, active VSCode sessions in
+  `~/.claude/sessions/` + VSCode `state.vscdb`, transcripts under
+  `~/.claude/projects/<encoded-cwd>/<id>.jsonl`; cloud and Remote Control sessions via
+  Anthropic's sessions API using the desktop app's encrypted grant (read-only) with the CLI's
+  Keychain grant as fallback.
+- **Codex:** `~/.codex/state_*.sqlite` and rollout JSONL files under `~/.codex/sessions/`,
+  falling back to `~/.codex/thread_history_*.sqlite`.
+- **OpenCode:** `~/.local/share/opencode/opencode.db` (`session_v2`, `session_message`,
+  `session_part`).
+- **Antigravity:** `~/.gemini/antigravity/conversation_summaries.db` and
+  `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl`.
 
-- `jsonl2md.py list-sessions` — resolve the title (lists your user-titled sessions),
-- `jsonl2md.py export-session "<title>" --out /tmp` — render the clean transcript
-  (user/assistant text only; tool calls and thinking stripped),
-- then read the `.md`.
+Incremental Claude reads:
 
-Finer control:
-- `jsonl2md.py delta "<title>"` — only what's new since you last pulled (per-session cursor;
-  advances only on `--commit`).
-- `jsonl2md.py delta "<title>" --tail K` — just the last K exchanges.
-- `jsonl2md.py watch "<title>"` — stream a session's new turns live.
-
-## You stay the switchboard
-
-You initiate every pull — you run `/relay` in the thread where you want the context, and you
-decide what to carry over from what it brings in. Nothing crosses on its own. To move context
-the other direction, go to the other session and pull this one. There is no autonomous channel
-to open or close; running the command *is* the act of routing.
+- `jsonl2md.py delta "<title>"` — turns added since the last `--commit` (per-session cursor).
+- `jsonl2md.py delta "<title>" --tail K` — last `K` exchanges.
+- `jsonl2md.py watch "<title>"` — stream new turns live.
 
 ## Limits
 
-- The source must be a **user-titled, non-archived** session — that's what `list-sessions`
-  shows. (For others, pass a `cliSessionId`, or render by transcript path.)
-- It's a **snapshot at pull time**; re-run `/relay` (or `delta`) to refresh.
-- **One direction per pull** — you route by choosing where you run it.
-- **`send` needs the receiver running.** A Claude session takes a message through its live
-  peer socket and a Codex task through the running desktop app, and `send` fails loud rather
-  than silently dropping it when that is not there.
-- A **cloud session cannot post back**: the server accepts its credential for its own work
-  only. `send` reaches it (a Claude caller is handed the native address,
-  `SendMessage to: bridge:session_…`; anyone else posts the same event to its cloud record),
-  and its answer is in its own transcript: `delta` or `watch` it. A session on another
-  computer has SendMessage of its own. A session that has switched cross-session messages off
-  is listed as refusing them, and the post fails loud.
-- Cloud sessions are matched to a project by **git remote**, since a cloud worker has no
-  working directory — two checkouts of one repo see the same cloud sessions. A session
-  bridged from another computer is listed the same way, when it is connected.
-- `JSONL2MD_NO_CLOUD=1` skips the cloud entirely, for a caller that wants no network.
+- Default listings show **titled, non-archived, top-level** entries (subagents are excluded).
+  Pass a raw session, task, or conversation id to export untitled or archived transcripts.
+- Every pull is a snapshot at read time; re-run `/relay` or `delta` to refresh.
+- `send` requires the target runtime to be running (Claude peer socket, Codex desktop IPC, or
+  OpenCode background service). It fails loud if unavailable and queues nothing.
+- Antigravity conversations are read-only for `send`: `ConversationService` exposes no
+  send-to-existing-conversation method.
+- A cloud Claude session cannot post back through `send`; read its reply via `delta` or
+  `watch`. Cloud sessions match a project by git `origin` remote; `JSONL2MD_NO_CLOUD=1` skips
+  network calls.
 
-## The command
+## Commands and skill
 
-`/relay` is a custom slash command (not a `CLAUDE.md` stanza — that would load into every
-agent every turn; a command's body enters context only when you invoke it). It's tracked at
-[`commands/relay.md`](commands/relay.md) and symlinked into `~/.claude/commands/` by
-`install.sh`. Works in the macOS app: type `/` and pick `relay`. `disable-model-invocation`
-keeps it user-only — the agent never fires it on its own.
+- `/relay` and `/relay-send` are Claude Code slash commands at
+  [`commands/relay.md`](commands/relay.md) and [`commands/relay-send.md`](commands/relay-send.md),
+  symlinked into `~/.claude/commands/` by `install.sh`.
+- The runtime-neutral `relay` skill at [`../skills/relay/SKILL.md`](../skills/relay/SKILL.md)
+  covers Claude Code, Codex, OpenCode, and Antigravity.

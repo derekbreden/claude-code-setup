@@ -4,9 +4,10 @@ Codex desktop IPC uses length-prefixed JSON requests. Claude's registered peer
 socket accepts authenticated newline-delimited JSON. A Claude session that is
 not on this machine -- one running on Anthropic's machines, or bridged from
 another computer through Remote Control -- takes a cross-session event posted
-to its cloud record, the same request the CLI's own SendMessage makes. A
-timeout after submission is uncertain, never a reason to resend through another
-transport.
+to its cloud record, the same request the CLI's own SendMessage makes. OpenCode
+sessions accept `session.prompt` requests through the running background service
+via `opencode-cli` without spawning a second core. A timeout after submission is
+uncertain, never a reason to resend through another transport.
 """
 
 import hashlib
@@ -14,9 +15,11 @@ import http.client
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import time
 import unicodedata
@@ -401,3 +404,107 @@ def send_cloud(any_id, text, sender, *, token, org_uuid, mode="bypass", from_add
     except (ValueError, AttributeError, IndexError):
         pass
     return receipt
+
+
+# --- OpenCode running background service --------------------------------------
+#
+# OpenCode Desktop and `opencode-cli` share a single local background server.
+# `service status` reports its URL when running and exits non-zero when stopped;
+# checking it first guarantees we never spawn a second core. `api session.prompt`
+# posts one user message with `delivery: "steer"` to the running service, using
+# the service's own managed authentication.
+
+OPENCODE_CLI_CANDIDATES = (
+    "/Applications/OpenCode.app/Contents/Resources/opencode-cli",
+)
+_HTTP_STATUS_RE = re.compile(r"\bHTTP\s+(\d{3})\b")
+
+
+def opencode_cli():
+    """The opencode CLI binary, or None. OPENCODE_CLI env, bundled app, then $PATH."""
+    env = os.environ.get("OPENCODE_CLI")
+    for path in ((env,) if env else ()) + OPENCODE_CLI_CANDIDATES:
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return shutil.which("opencode-cli") or shutil.which("opencode")
+
+
+def opencode_service_url(cli=None, *, timeout=5):
+    """URL of the already-running OpenCode background service, or None if stopped."""
+    cli = cli or opencode_cli()
+    if not cli:
+        return None
+    try:
+        proc = subprocess.run([cli, "service", "status"],
+                              capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    line = (proc.stdout or "").strip().splitlines()
+    url = line[0].strip() if line else ""
+    return url if url.startswith(("http://", "https://")) else None
+
+
+def _opencode_error_detail(stdout, stderr):
+    """Extract a readable refusal message and HTTP status (if reported) from CLI output."""
+    combined = "\n".join(part for part in (stdout, stderr) if part).strip()
+    status_match = _HTTP_STATUS_RE.search(combined)
+    status = int(status_match.group(1)) if status_match else None
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("message"):
+            return str(obj["message"])[:240], status
+    lines = [ln.strip() for ln in combined.splitlines() if ln.strip()]
+    return (lines[0][:240] if lines else "OpenCode rejected request"), status
+
+
+def send_opencode(session_id, text, *, cli=None, delivery="steer", timeout=15):
+    """Submit a message to an existing OpenCode session via the running service.
+
+    Verifies the background service is already running before invoking `api` so
+    this never spawns a conflicting server. Defaults to `delivery="steer"`, which
+    steers an active turn or wakes an idle session.
+    """
+    if delivery not in ("steer", "queue"):
+        raise ValueError("delivery must be 'steer' or 'queue'")
+    cli = cli or opencode_cli()
+    if not cli:
+        raise DeliveryError("opencode-cli not found; open OpenCode Desktop or set OPENCODE_CLI")
+    if not opencode_service_url(cli, timeout=min(timeout, 5)):
+        raise DeliveryError("OpenCode background service is not running; open OpenCode Desktop first")
+    body = json.dumps({"text": text, "delivery": delivery}, ensure_ascii=False)
+    if len(body.encode("utf-8")) > 256 * 1024:
+        raise DeliveryError("message exceeds the relay's 256 KiB limit")
+    cmd = [cli, "api", "session.prompt", "--param", f"sessionID={session_id}", "-d", body]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise DeliveryError("OpenCode prompt request timed out", uncertain=True) from exc
+    except OSError as exc:
+        raise DeliveryError(f"OpenCode delivery failed before sending: {exc}") from exc
+    if proc.returncode != 0:
+        detail, status = _opencode_error_detail(proc.stdout, proc.stderr)
+        uncertain = (status is not None and status >= 500) or (
+            status is None and any(w in detail.lower() for w in ("timeout", "timed out", "closed", "reset")))
+        raise DeliveryError(f"OpenCode delivery failed: {detail}", uncertain=uncertain)
+    try:
+        parsed = json.loads(proc.stdout or "")
+    except ValueError as exc:
+        raise DeliveryError("OpenCode returned a non-JSON prompt response", uncertain=True) from exc
+    data = parsed.get("data") if isinstance(parsed, dict) and isinstance(parsed.get("data"), dict) else parsed
+    msg_id = data.get("id") if isinstance(data, dict) else None
+    if not isinstance(msg_id, str) or not msg_id:
+        raise DeliveryError("OpenCode prompt response omitted message id", uncertain=True)
+    return {
+        "status": "submitted",
+        "messageId": msg_id,
+        "session": session_id,
+        "delivery": data.get("delivery") or delivery,
+    }

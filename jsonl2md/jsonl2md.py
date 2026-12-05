@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""jsonl2md - export clean Claude and Codex conversations as markdown.
+"""jsonl2md - export clean Claude, Codex, OpenCode, and Antigravity conversations as markdown.
 
-Three sources, each with a list verb and an export verb, plus a standalone renderer:
+Five sources, each with a list verb and an export verb, plus a standalone renderer:
 
   Claude Code sessions (a project on disk, or on Anthropic's machines):
     list-sessions          List titled desktop sessions, VSCode-extension
@@ -26,13 +26,23 @@ Three sources, each with a list verb and an export verb, plus a standalone rende
     list-codex-sessions          List user-titled, non-archived tasks.
     export-codex-session <title> Export one task's complete visible dialogue.
 
+  OpenCode sessions (current project):
+    list-opencode-sessions          List non-archived, top-level sessions.
+    export-opencode-session <title> Export one session's complete visible dialogue.
+
+  Antigravity conversations (current project):
+    list-antigravity-sessions          List non-archived, top-level conversations.
+    export-antigravity-session <title> Export one conversation's complete visible dialogue.
+
   Standalone:
     render <path.jsonl>    Render any Claude Code .jsonl (or stdin) to .md on stdout.
 
-  Cross-session (the write half of relay):
+  Cross-session (all four runtimes):
+    board                  One roster across Claude, Codex, OpenCode, and Antigravity.
     send <title> <text>    Deliver to a live agent, steering or waking it directly.
+    whoami                 Print the calling session's title and Model: trailer.
 
-Desktop-app sessions are discovered from Claude.app's metadata at
+Desktop-app Claude sessions are discovered from Claude.app's metadata at
     ~/Library/Application Support/Claude/claude-code-sessions/<workspace>/<device>/local_*.json
 VSCode-extension sessions carry no such titled record; they're discovered from
 the running-process descriptors at
@@ -42,11 +52,15 @@ rename, else the sessions-sidebar label) at
     ~/Library/Application Support/Code/User/workspaceStorage/*/state.vscdb
 Both resolve to transcripts at
     ~/.claude/projects/<cwd-with-slashes-as-dashes>/<cliSessionId>.jsonl
+OpenCode sessions are read from ~/.local/share/opencode/opencode.db.
+Antigravity conversations are read from ~/.gemini/antigravity/conversation_summaries.db
+and ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl.
 Chats are fetched from claude.ai using cookies decrypted from the desktop app's cookie store.
 """
 
 import argparse
 import base64
+import contextlib
 import glob
 import hashlib
 import json
@@ -59,10 +73,11 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 
-from live_relay import (DeliveryError, cloud_address, cloud_ids, receiver_mode, send_claude, send_cloud,
-                        send_codex)
+from live_relay import (DeliveryError, cloud_address, cloud_ids, opencode_service_url,
+                        receiver_mode, send_claude, send_cloud, send_codex, send_opencode)
 
 def _detect_default_cwd():
     try:
@@ -301,13 +316,17 @@ def render_md(records, compact=0):
 # envelopes from the rollout JSONL.
 
 
+@contextlib.contextmanager
 def _sqlite_readonly(path):
     if not os.path.exists(path):
         raise FileNotFoundError(path)
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA query_only = ON")
-    return db
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 def list_codex_sessions(target_cwd):
@@ -541,18 +560,587 @@ def codex_envelope(text, sender, reply_to, reply_label, sent_at=None):
     return body
 
 
-def resolve_any_target(positional, cwd, kind=None):
-    """Resolve one title across BOTH runtimes.
+# --- Antigravity conversations -----------------------------------------------
+#
+# Antigravity indexes conversations in `conversation_summaries.db` and writes
+# full per-step logs at `brain/<id>/.system_generated/logs/transcript_full.jsonl`
+# (with a truncated sibling `transcript.jsonl`). User prompts live in `USER_INPUT`
+# steps wrapped in `<USER_REQUEST>...</USER_REQUEST>` alongside metadata tags;
+# visible agent prose lives in `PLANNER_RESPONSE.content` (while `thinking`,
+# `tool_calls`, `GENERIC`, `SYSTEM_MESSAGE`, and `CHECKPOINT` steps are internal).
 
-    Returns {"kind": "claude"|"codex", "id": ..., "label": ...}. The two
-    rosters are separate namespaces that happen to share a naming habit, so a
-    title present in both is ambiguous and fails loud rather than picking the
-    runtime this file happens to check first.
+AGY_USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+AGY_WRAPPER_RE = re.compile(
+    r"<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>.*?"
+    r"</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>",
+    re.S,
+)
+
+
+def _antigravity_app_dir():
+    return os.path.expanduser(os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or "~/.gemini/antigravity")
+
+
+def _antigravity_db():
+    return os.path.join(_antigravity_app_dir(), "conversation_summaries.db")
+
+
+def _antigravity_workspace_paths(raw):
+    """Decode Antigravity's `workspace_uris` column to normalized local paths."""
+    if not raw:
+        return []
+    uris = []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, list):
+                    uris = [u for u in parsed if isinstance(u, str) and u.strip()]
+            except ValueError:
+                uris = []
+        elif text:
+            uris = [text]
+    paths = []
+    for uri in uris:
+        if uri.startswith("file://"):
+            path = unquote(urlparse(uri).path)
+        else:
+            path = uri
+        if path:
+            paths.append(os.path.realpath(os.path.expanduser(path)))
+    return paths
+
+
+def _antigravity_status(status, not_fully_idle):
+    if status == "CASCADE_RUN_STATUS_RUNNING" or bool(not_fully_idle):
+        return "working"
+    return "idle"
+
+
+def _antigravity_transcript_path(conv_id):
+    logs = os.path.join(_antigravity_app_dir(), "brain", conv_id, ".system_generated", "logs")
+    for name in ("transcript_full.jsonl", "transcript.jsonl"):
+        path = os.path.join(logs, name)
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def list_antigravity_sessions(target_cwd, *, all_projects=False):
+    """Titled, non-archived, top-level Antigravity conversations for target_cwd."""
+    cwd = os.path.realpath(os.path.expanduser(target_cwd))
+    with _sqlite_readonly(_antigravity_db()) as db:
+        archived = set()
+        try:
+            archived = {
+                r[0] for r in db.execute(
+                    "SELECT conversation_id FROM conversations_fts WHERE archived = 1"
+                )
+            }
+        except sqlite3.OperationalError:
+            pass
+        children = set()
+        try:
+            children = {
+                r[0] for r in db.execute("SELECT conversation_id FROM conversation_parents")
+            }
+        except sqlite3.OperationalError:
+            pass
+        rows = db.execute(
+            """
+            SELECT conversation_id AS id,
+                   title,
+                   status,
+                   not_fully_idle,
+                   workspace_uris,
+                   last_modified_time,
+                   last_user_input_time,
+                   step_count
+              FROM conversation_summaries
+             WHERE (parent_conversation_id IS NULL OR parent_conversation_id = '')
+               AND COALESCE(nesting_depth, 0) = 0
+               AND COALESCE(killed, 0) = 0
+               AND title IS NOT NULL
+               AND trim(title) <> ''
+             ORDER BY last_modified_time DESC, conversation_id DESC
+            """
+        ).fetchall()
+    out = []
+    for row in rows:
+        cid = row["id"]
+        if cid in archived or cid in children:
+            continue
+        paths = _antigravity_workspace_paths(row["workspace_uris"])
+        if not all_projects and cwd not in paths:
+            continue
+        ep = epoch_of(row["last_modified_time"])
+        out.append({
+            "id": cid,
+            "title": row["title"].strip(),
+            "status": _antigravity_status(row["status"], row["not_fully_idle"]),
+            "raw_status": row["status"],
+            "not_fully_idle": bool(row["not_fully_idle"]),
+            "workspace_uris": row["workspace_uris"],
+            "workspaces": paths,
+            "last_modified_time": row["last_modified_time"],
+            "last_modified_ms": int(ep * 1000) if ep is not None else 0,
+            "last_user_input_time": row["last_user_input_time"],
+            "step_count": row["step_count"],
+        })
+    return out
+
+
+def resolve_antigravity_target(positional, cwd, *, all_projects=False):
+    """Resolve one exact Antigravity title, or an exact/unique conversation-id prefix."""
+    sessions = list_antigravity_sessions(cwd, all_projects=all_projects)
+    by_title = [s for s in sessions if s["title"] == positional]
+    if len(by_title) == 1:
+        return by_title[0]
+    if len(by_title) > 1:
+        sys.stderr.write(
+            f"Ambiguous Antigravity conversation title {positional!r} ({len(by_title)} matches). "
+            "Pass a conversation id:\n"
+        )
+        for s in by_title:
+            sys.stderr.write(f"  {s['id']}\n")
+        sys.exit(1)
+    by_id = [s for s in sessions if s["id"].startswith(positional)]
+    if len(by_id) == 1:
+        return by_id[0]
+    if len(by_id) > 1:
+        sys.stderr.write(
+            f"Antigravity conversation-id prefix {positional!r} matches {len(by_id)} conversations:\n"
+        )
+        for s in by_id:
+            sys.stderr.write(f"  {s['id']}  {s['title']}\n")
+        sys.exit(1)
+    if UUID_RE.match(positional or "") and _antigravity_transcript_path(positional):
+        _, title = _antigravity_root(positional)
+        return {"id": positional, "title": title or positional}
+    sys.stderr.write(
+        f"No Antigravity conversation {positional!r} in {os.path.realpath(cwd)}.\n"
+        "Run 'jsonl2md.py list-antigravity-sessions' to see exact titles.\n"
+    )
+    sys.exit(1)
+
+
+def antigravity_user_speech(content):
+    """Extract Derek's spoken request from an Antigravity USER_INPUT step."""
+    if not isinstance(content, str) or not content.strip():
+        return ""
+    match = AGY_USER_REQUEST_RE.search(content)
+    text = match.group(1) if match else AGY_WRAPPER_RE.sub("", content)
+    text = SYSTEM_REMINDER_RE.sub("", text).strip()
+    if not text or text.startswith(INJECTED):
+        return ""
+    return text
+
+
+def antigravity_dialogue(conv_id, path=None):
+    """Every visible human/agent turn from an Antigravity transcript, in order."""
+    path = path or _antigravity_transcript_path(conv_id)
+    if not path or not os.path.exists(path):
+        return []
+    turns = []
+    with open(path, "r", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            kind = rec.get("type")
+            if kind == "USER_INPUT":
+                text = antigravity_user_speech(rec.get("content") or "")
+                if text:
+                    turns.append(("user", text))
+            elif kind == "PLANNER_RESPONSE":
+                text = (rec.get("content") or "").strip()
+                if text:
+                    turns.append(("assistant", text))
+    return turns
+
+
+def antigravity_prompts(session):
+    """Every human turn in one Antigravity conversation, oldest first."""
+    path = _antigravity_transcript_path(session["id"])
+    if not path:
+        return []
+    out = []
+    try:
+        fh = open(path, "r", errors="replace")
+    except OSError:
+        return []
+    with fh:
+        for line_no, raw in enumerate(fh, 1):
+            if '"USER_INPUT"' not in raw:
+                continue
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                continue
+            if rec.get("type") != "USER_INPUT":
+                continue
+            said = antigravity_user_speech(rec.get("content") or "")
+            if not said:
+                continue
+            out.append({
+                "when": rec.get("created_at"),
+                "session": session.get("title") or session["id"],
+                "runtime": "antigravity",
+                "path": path,
+                "line": line_no,
+                "uuid": f"step-{rec.get('step_index', line_no)}",
+                "text": said,
+            })
+    return out
+
+
+def cmd_list_antigravity_sessions(args):
+    rows = list_antigravity_sessions(args.cwd, all_projects=getattr(args, "all_projects", False))
+    width = max((len(s["title"]) for s in rows), default=0)
+    for s in rows:
+        print(f'{s["title"]:<{width}}  {s["id"]}  {s["status"]}')
+
+
+def cmd_export_antigravity_session(args):
+    all_projects = getattr(args, "all_projects", False)
+    if args.all:
+        targets = list_antigravity_sessions(args.cwd, all_projects=all_projects)
+    elif args.title:
+        targets = [resolve_antigravity_target(args.title, args.cwd, all_projects=all_projects)]
+    else:
+        print("export-antigravity-session: provide a title or --all", file=sys.stderr)
+        sys.exit(2)
+    if not args.tail:
+        os.makedirs(args.out, exist_ok=True)
+    for conv in targets:
+        turns = antigravity_dialogue(conv["id"])
+        if not turns:
+            print(
+                f"No user/assistant dialogue for {conv['title']!r} ({conv['id']}).",
+                file=sys.stderr,
+            )
+            continue
+        if args.tail:
+            turns = turns[-args.tail:]
+        md = render_blocks(turns, args.compact)
+        if args.tail:
+            sys.stdout.write(md)
+            continue
+        md_path = os.path.join(args.out, safe_name(conv["title"]) + ".md")
+        with open(md_path, "w") as f:
+            f.write(md)
+        print(md_path)
+
+
+# --- OpenCode sessions -------------------------------------------------------
+#
+# OpenCode stores sessions in `session_v2`, messages in `session_message`
+# (`type` in user/assistant/synthetic/system/idle), and assistant content parts
+# in `session_part` (`type` in text/reasoning/tool). User prose lives in
+# `session_message.data.text` (or non-synthetic text parts); visible assistant
+# prose lives in non-synthetic `session_part` rows with `type == 'text'`.
+
+SYSTEM_UPDATE_RE = re.compile(r"<system-update>.*?</system-update>", re.S)
+OPENCODE_ID_RE = re.compile(r"^ses_[A-Za-z0-9]+$")
+
+
+def _opencode_status(time_busy, time_idle):
+    if time_busy and (not time_idle or time_busy > time_idle):
+        return "working"
+    return "idle"
+
+
+def _ms_to_iso_utc(ms):
+    if not ms:
+        return None
+    try:
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.%f"
+        )[:-3] + "Z"
+    except (OSError, OverflowError, ValueError, TypeError):
+        return None
+
+
+def opencode_user_speech(text):
+    """Strip synthetic system tags and relay envelopes from an OpenCode user turn."""
+    if not isinstance(text, str):
+        return ""
+    text = SYSTEM_UPDATE_RE.sub("", text)
+    text = SYSTEM_REMINDER_RE.sub("", text).strip()
+    if not text or text.startswith(INJECTED):
+        return ""
+    return text
+
+
+def list_opencode_sessions(target_cwd, *, all_projects=False):
+    """Titled, non-archived, top-level OpenCode sessions for target_cwd."""
+    cwd = os.path.realpath(os.path.expanduser(target_cwd))
+    with _sqlite_readonly(OPENCODE_DB) as db:
+        rows = db.execute(
+            """
+            SELECT id, parent_id, directory, title, time_created, time_updated,
+                   time_busy, time_idle, time_archived, idle_outcome
+              FROM session_v2
+             WHERE (parent_id IS NULL OR parent_id = '')
+               AND time_archived IS NULL
+               AND title IS NOT NULL
+               AND trim(title) <> ''
+             ORDER BY time_updated DESC, id DESC
+            """
+        ).fetchall()
+    out = []
+    for row in rows:
+        directory = row["directory"] or ""
+        if not all_projects and os.path.realpath(os.path.expanduser(directory)) != cwd:
+            continue
+        out.append({
+            "id": row["id"],
+            "title": row["title"].strip(),
+            "directory": directory,
+            "status": _opencode_status(row["time_busy"], row["time_idle"]),
+            "time_created": row["time_created"],
+            "time_updated": row["time_updated"],
+            "time_busy": row["time_busy"],
+            "time_idle": row["time_idle"],
+            "idle_outcome": row["idle_outcome"],
+        })
+    return out
+
+
+def _opencode_session_by_id(session_id):
+    """Look up any OpenCode session row directly by exact `ses_...` id."""
+    try:
+        with _sqlite_readonly(OPENCODE_DB) as db:
+            row = db.execute(
+                "SELECT id, title, directory, time_created, time_updated, time_busy, time_idle "
+                "FROM session_v2 WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+    except (OSError, sqlite3.Error):
+        return None
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "title": (row["title"] or "").strip() or row["id"],
+        "directory": row["directory"] or "",
+        "status": _opencode_status(row["time_busy"], row["time_idle"]),
+        "time_created": row["time_created"],
+        "time_updated": row["time_updated"],
+    }
+
+
+def resolve_opencode_target(positional, cwd, *, all_projects=False):
+    """Resolve one exact OpenCode title, or an exact/unique session-id prefix."""
+    sessions = list_opencode_sessions(cwd, all_projects=all_projects)
+    by_title = [s for s in sessions if s["title"] == positional]
+    if len(by_title) == 1:
+        return by_title[0]
+    if len(by_title) > 1:
+        sys.stderr.write(
+            f"Ambiguous OpenCode session title {positional!r} ({len(by_title)} matches). "
+            "Pass a session id:\n"
+        )
+        for s in by_title:
+            sys.stderr.write(f"  {s['id']}\n")
+        sys.exit(1)
+    by_id = [s for s in sessions if s["id"].startswith(positional)]
+    if len(by_id) == 1:
+        return by_id[0]
+    if len(by_id) > 1:
+        sys.stderr.write(
+            f"OpenCode session-id prefix {positional!r} matches {len(by_id)} sessions:\n"
+        )
+        for s in by_id:
+            sys.stderr.write(f"  {s['id']}  {s['title']}\n")
+        sys.exit(1)
+    if OPENCODE_ID_RE.match(positional or ""):
+        direct = _opencode_session_by_id(positional)
+        if direct:
+            return direct
+    sys.stderr.write(
+        f"No OpenCode session {positional!r} in {os.path.realpath(cwd)}.\n"
+        "Run 'jsonl2md.py list-opencode-sessions' to see exact titles.\n"
+    )
+    sys.exit(1)
+
+
+def opencode_dialogue(session_id):
+    """Every visible human/agent turn from an OpenCode session, in sequence order."""
+    with _sqlite_readonly(OPENCODE_DB) as db:
+        messages = db.execute(
+            """
+            SELECT id, type, seq, time_created, data
+              FROM session_message
+             WHERE session_id = ?
+               AND type IN ('user', 'assistant')
+             ORDER BY seq ASC, time_created ASC, id ASC
+            """,
+            (session_id,),
+        ).fetchall()
+        part_rows = db.execute(
+            """
+            SELECT message_id, ordinal, data
+              FROM session_part
+             WHERE session_id = ?
+               AND type = 'text'
+             ORDER BY message_id, ordinal ASC
+            """,
+            (session_id,),
+        ).fetchall()
+    parts_by_msg = {}
+    for row in part_rows:
+        try:
+            pdata = json.loads(row["data"])
+        except ValueError:
+            continue
+        if not isinstance(pdata, dict) or pdata.get("synthetic") or pdata.get("ignored"):
+            continue
+        txt = pdata.get("text")
+        if isinstance(txt, str) and txt.strip():
+            parts_by_msg.setdefault(row["message_id"], []).append(txt)
+
+    turns = []
+    for msg in messages:
+        try:
+            mdata = json.loads(msg["data"])
+        except ValueError:
+            mdata = {}
+        if not isinstance(mdata, dict):
+            mdata = {}
+        part_text = "\n\n".join(parts_by_msg.get(msg["id"], []))
+        if msg["type"] == "user":
+            if mdata.get("synthetic"):
+                continue
+            raw = mdata.get("text") if isinstance(mdata.get("text"), str) else ""
+            text = opencode_user_speech(raw or part_text)
+            if text:
+                turns.append(("user", text))
+        elif msg["type"] == "assistant":
+            raw = part_text or (mdata.get("text") if isinstance(mdata.get("text"), str) else "")
+            text = SYSTEM_UPDATE_RE.sub("", SYSTEM_REMINDER_RE.sub("", raw)).strip()
+            if text:
+                turns.append(("assistant", text))
+    return turns
+
+
+def opencode_prompts(session):
+    """Every human turn in one OpenCode session, oldest first."""
+    try:
+        with _sqlite_readonly(OPENCODE_DB) as db:
+            rows = db.execute(
+                """
+                SELECT id, seq, time_created, data
+                  FROM session_message
+                 WHERE session_id = ?
+                   AND type = 'user'
+                 ORDER BY seq ASC, time_created ASC, id ASC
+                """,
+                (session["id"],),
+            ).fetchall()
+            part_rows = db.execute(
+                """
+                SELECT p.message_id, p.data
+                  FROM session_part p
+                  JOIN session_message m ON m.id = p.message_id
+                 WHERE p.session_id = ?
+                   AND m.type = 'user'
+                   AND p.type = 'text'
+                 ORDER BY p.message_id, p.ordinal ASC
+                """,
+                (session["id"],),
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        return []
+    parts_by_msg = {}
+    for row in part_rows:
+        try:
+            pdata = json.loads(row["data"])
+        except ValueError:
+            continue
+        if isinstance(pdata, dict) and not pdata.get("synthetic") and not pdata.get("ignored"):
+            txt = pdata.get("text")
+            if isinstance(txt, str) and txt.strip():
+                parts_by_msg.setdefault(row["message_id"], []).append(txt)
+    out = []
+    for row in rows:
+        try:
+            mdata = json.loads(row["data"])
+        except ValueError:
+            mdata = {}
+        if not isinstance(mdata, dict) or mdata.get("synthetic"):
+            continue
+        raw = mdata.get("text") if isinstance(mdata.get("text"), str) else ""
+        said = opencode_user_speech(raw or "\n\n".join(parts_by_msg.get(row["id"], [])))
+        if not said:
+            continue
+        out.append({
+            "when": _ms_to_iso_utc(row["time_created"]),
+            "session": session.get("title") or session["id"],
+            "runtime": "opencode",
+            "path": OPENCODE_DB,
+            "line": row["seq"],
+            "uuid": row["id"],
+            "text": said,
+        })
+    return out
+
+
+def cmd_list_opencode_sessions(args):
+    rows = list_opencode_sessions(args.cwd, all_projects=getattr(args, "all_projects", False))
+    width = max((len(s["title"]) for s in rows), default=0)
+    for s in rows:
+        print(f'{s["title"]:<{width}}  {s["id"]}  {s["status"]}')
+
+
+def cmd_export_opencode_session(args):
+    all_projects = getattr(args, "all_projects", False)
+    if args.all:
+        targets = list_opencode_sessions(args.cwd, all_projects=all_projects)
+    elif args.title:
+        targets = [resolve_opencode_target(args.title, args.cwd, all_projects=all_projects)]
+    else:
+        print("export-opencode-session: provide a title or --all", file=sys.stderr)
+        sys.exit(2)
+    if not args.tail:
+        os.makedirs(args.out, exist_ok=True)
+    for sess in targets:
+        turns = opencode_dialogue(sess["id"])
+        if not turns:
+            print(
+                f"No user/assistant dialogue for {sess['title']!r} ({sess['id']}).",
+                file=sys.stderr,
+            )
+            continue
+        if args.tail:
+            turns = turns[-args.tail:]
+        md = render_blocks(turns, args.compact)
+        if args.tail:
+            sys.stdout.write(md)
+            continue
+        md_path = os.path.join(args.out, safe_name(sess["title"]) + ".md")
+        with open(md_path, "w") as f:
+            f.write(md)
+        print(md_path)
+
+
+def resolve_any_target(positional, cwd, kind=None):
+    """Resolve one title or id across all four runtimes.
+
+    Returns {"kind": "claude"|"codex"|"opencode"|"antigravity", "id": ..., "label": ...}.
+    The four rosters are separate namespaces that can share titles, so a title
+    present in more than one runtime fails loud rather than guessing.
     """
     codex_hit = None
     if kind in (None, "codex"):
         try:
-            matches = [s for s in list_codex_sessions(cwd) if s["title"] == positional]
+            codex_sessions = list_codex_sessions(cwd)
+            matches = [s for s in codex_sessions if s["title"] == positional]
             if len(matches) == 1:
                 codex_hit = {"kind": "codex", "id": matches[0]["id"], "label": positional}
             elif len(matches) > 1:
@@ -564,7 +1152,7 @@ def resolve_any_target(positional, cwd, kind=None):
                     sys.stderr.write(f"  {s['id']}\n")
                 sys.exit(1)
             elif UUID_RE.match(positional or ""):
-                by_id = [s for s in list_codex_sessions(cwd) if s["id"] == positional]
+                by_id = [s for s in codex_sessions if s["id"] == positional]
                 if by_id:
                     codex_hit = {"kind": "codex", "id": positional, "label": by_id[0]["title"]}
         except FileNotFoundError:
@@ -606,22 +1194,96 @@ def resolve_any_target(positional, cwd, kind=None):
             if cse_id:
                 claude_hit = {"kind": "claude", "id": cse_id,
                               "label": _label_for_id(cse_id, cwd) or cse_id}
-
-    if claude_hit and codex_hit:
-        sys.stderr.write(
-            f"{positional!r} names BOTH a Claude session and a Codex task. They are separate\n"
-            f"runtimes with separate rosters; say which:\n"
-            f"  --kind claude   {claude_hit['id']}\n"
-            f"  --kind codex    {codex_hit['id']}\n"
-        )
+    if kind == "claude":
+        if claude_hit:
+            return claude_hit
+        sys.stderr.write(f"No Claude session {positional!r} in {os.path.realpath(cwd)}.\n")
+        sys.stderr.write("Run 'jsonl2md.py list-sessions' to see exact titles.\n")
         sys.exit(1)
-    if claude_hit:
-        return claude_hit
-    if codex_hit:
-        return codex_hit
+
+    opencode_hit = None
+    if kind in (None, "opencode"):
+        try:
+            oc_sessions = list_opencode_sessions(cwd)
+            matches = [s for s in oc_sessions if s["title"] == positional]
+            if len(matches) == 1:
+                opencode_hit = {"kind": "opencode", "id": matches[0]["id"], "label": matches[0]["title"]}
+            elif len(matches) > 1:
+                sys.stderr.write(
+                    f"Ambiguous OpenCode session title {positional!r} ({len(matches)} matches). "
+                    "Pass a session id:\n"
+                )
+                for s in matches:
+                    sys.stderr.write(f"  {s['id']}\n")
+                sys.exit(1)
+            else:
+                by_id = [s for s in oc_sessions if s["id"] == positional]
+                if by_id:
+                    opencode_hit = {"kind": "opencode", "id": by_id[0]["id"], "label": by_id[0]["title"]}
+                elif OPENCODE_ID_RE.match(positional or ""):
+                    direct = _opencode_session_by_id(positional)
+                    if direct:
+                        opencode_hit = {"kind": "opencode", "id": direct["id"], "label": direct["title"]}
+        except (FileNotFoundError, sqlite3.Error):
+            opencode_hit = None
+    if kind == "opencode":
+        if opencode_hit:
+            return opencode_hit
+        sys.stderr.write(f"No OpenCode session {positional!r} in {os.path.realpath(cwd)}.\n")
+        sys.stderr.write("Run 'jsonl2md.py list-opencode-sessions' to see exact titles.\n")
+        sys.exit(1)
+
+    antigravity_hit = None
+    if kind in (None, "antigravity"):
+        try:
+            agy_sessions = list_antigravity_sessions(cwd)
+            matches = [s for s in agy_sessions if s["title"] == positional]
+            if len(matches) == 1:
+                antigravity_hit = {
+                    "kind": "antigravity",
+                    "id": matches[0]["id"],
+                    "label": matches[0]["title"],
+                }
+            elif len(matches) > 1:
+                sys.stderr.write(
+                    f"Ambiguous Antigravity conversation title {positional!r} ({len(matches)} matches). "
+                    "Pass a conversation id:\n"
+                )
+                for s in matches:
+                    sys.stderr.write(f"  {s['id']}\n")
+                sys.exit(1)
+            elif UUID_RE.match(positional or ""):
+                by_id = [s for s in agy_sessions if s["id"] == positional]
+                if by_id:
+                    antigravity_hit = {
+                        "kind": "antigravity",
+                        "id": positional,
+                        "label": by_id[0]["title"],
+                    }
+        except (FileNotFoundError, sqlite3.Error):
+            antigravity_hit = None
+    if kind == "antigravity":
+        if antigravity_hit:
+            return antigravity_hit
+        sys.stderr.write(f"No Antigravity conversation {positional!r} in {os.path.realpath(cwd)}.\n")
+        sys.stderr.write("Run 'jsonl2md.py list-antigravity-sessions' to see exact titles.\n")
+        sys.exit(1)
+
+    hits = [h for h in (claude_hit, codex_hit, opencode_hit, antigravity_hit) if h]
+    if len(hits) > 1:
+        names = ", ".join(h["kind"] for h in hits)
+        sys.stderr.write(
+            f"{positional!r} matches multiple runtimes ({names}). They are separate\n"
+            f"runtimes with separate rosters; say which:\n"
+        )
+        for h in hits:
+            sys.stderr.write(f"  --kind {h['kind']:<11}  {h['id']}\n")
+        sys.exit(1)
+    if hits:
+        return hits[0]
     sys.stderr.write(
-        f"No session or task named {positional!r} in {os.path.realpath(cwd)}.\n"
-        "Run 'jsonl2md.py board' to see both rosters.\n"
+        f"No session, task, or conversation named {positional!r} in {os.path.realpath(cwd)}.\n"
+        "Run 'jsonl2md.py board' to see all rosters.\n"
     )
     sys.exit(1)
 
@@ -1581,6 +2243,7 @@ def session_prompts(session):
         out.append({
             "when": obj.get("timestamp"),
             "session": session.get("title"),
+            "runtime": "claude",
             "path": path,
             "line": line,
             "uuid": obj.get("uuid"),
@@ -1647,21 +2310,46 @@ def select_sessions(cwd, exclude):
             if not dropped_by(exclude, s.get("cliSessionId") or "", s.get("title"))]
 
 
+def _prompts_for_named_session(name, cwd):
+    """Collect prompts for one named session across Claude, OpenCode, and Antigravity."""
+    target = resolve_any_target(name, cwd)
+    kind = target["kind"]
+    if kind == "claude":
+        sess = session_for(target["id"], cwd)
+        return session_prompts(sess)
+    if kind == "opencode":
+        return opencode_prompts({"id": target["id"], "title": target["label"]})
+    if kind == "antigravity":
+        return antigravity_prompts({"id": target["id"], "title": target["label"]})
+    return []
+
+
 def cmd_recent_prompts(args):
-    sessions = (select_sessions(args.cwd, args.exclude)
-                + untitled_sessions(args.cwd, args.exclude))
-    if args.session:
-        cli_id, label = resolve_target(args.session, args.cwd)
-        sessions = ([s for s in sessions if s.get("cliSessionId") == cli_id]
-                    or [{"cliSessionId": cli_id, "cwd": args.cwd, "title": label}])
     prompts = []
-    for s in sessions:
-        if s.get("cliSessionId"):
-            prompts.extend(session_prompts(s))
+    if args.session:
+        prompts.extend(_prompts_for_named_session(args.session, args.cwd))
+    else:
+        sessions = (select_sessions(args.cwd, args.exclude)
+                    + untitled_sessions(args.cwd, args.exclude))
+        for s in sessions:
+            if s.get("cliSessionId"):
+                prompts.extend(session_prompts(s))
+        try:
+            for s in list_opencode_sessions(args.cwd):
+                if not dropped_by(args.exclude, s["id"], s["title"]):
+                    prompts.extend(opencode_prompts(s))
+        except (FileNotFoundError, sqlite3.Error):
+            pass
+        try:
+            for s in list_antigravity_sessions(args.cwd):
+                if not dropped_by(args.exclude, s["id"], s["title"]):
+                    prompts.extend(antigravity_prompts(s))
+        except (FileNotFoundError, sqlite3.Error):
+            pass
     if args.since:
         floor = time.time() - parse_duration(args.since)
         prompts = [p for p in prompts if (epoch_of(p["when"]) or 0) >= floor]
-    prompts.sort(key=lambda p: p["when"] or "", reverse=True)
+    prompts.sort(key=lambda p: (epoch_of(p["when"]) or 0, p["when"] or ""), reverse=True)
     if args.limit > 0:
         prompts = prompts[:args.limit]
     if args.json:
@@ -1679,7 +2367,9 @@ def cmd_recent_prompts(args):
         text = p["text"]
         if args.chars and len(text) > args.chars:
             text = text[:args.chars].rstrip() + " ..."
-        print(f'{local_time(p["when"])}  {p["session"]}')
+        rt = p.get("runtime")
+        tag = f"[{rt}] " if rt and rt != "claude" else ""
+        print(f'{local_time(p["when"])}  {tag}{p["session"]}')
         print(f'  {p["path"]}:{p["line"]}  {p["uuid"]}')
         for ln in text.split("\n"):
             print(f"  | {ln}" if ln else "  |")
@@ -1804,50 +2494,94 @@ def cmd_situation(args):
 
 
 def cmd_board(args):
-    """Every agent in this project, both runtimes, and the call that reaches each.
+    """Every agent in this project across all four runtimes, its state, and how to reach it.
 
-    `situation` answers "who else is here" for Claude. This answers the question
-    that has to come first once a second runtime is in the tree: what is the whole
-    address space, and which verb reaches which half of it. A Codex task and a
-    Claude session are both just a title here; the REACH column is the difference.
+    `situation` answers "who else is here" for Claude. This answers the first
+    question in a four-client tree: what is the whole address space across
+    Claude Code, Codex, OpenCode, and Antigravity, whether each session is
+    working or idle, and which verb reaches it.
     """
     peers = peer_addresses()
+    states = live_states(args.cwd)
+    exclude = args.exclude or []
     rows = []
+
     for s in list_sessions(args.cwd):
         cli = s.get("cliSessionId")
-        if not cli or cli in (args.exclude or []):
+        peer = peers.get(cli) if cli else None
+        title = s.get("title") or (cli[:8] if cli else "")
+        if not cli or dropped_by(exclude, cli, title, (peer or {}).get("name")):
             continue
         if is_cloud(cli):
             reach = cloud_reach(s)
-        elif peers.get(cli):
-            reach = (f'SendMessage to: {peers[cli]["name"]}' if caller_has_peer_channel()
-                     else f'send "{s.get("title")}" (live)')
+            status = s.get("cloudWorker") or "cloud"
+        elif peer:
+            reach = (f'SendMessage to: {peer["name"]}' if caller_has_peer_channel()
+                     else f'send "{title}" (live)')
+            status = (states.get(cli) or {}).get("state", "idle")
         else:
             reach = "(no live receiver)"
-        rows.append(("claude", s.get("title") or cli[:8], reach,
+            status = (states.get(cli) or {}).get("state", "-")
+        rows.append(("claude", cli, status, title, reach,
                      _ms_stamp(s.get("lastActivityAt"))))
+
     try:
         for t in list_codex_sessions(args.cwd):
+            if dropped_by(exclude, t["id"], t["title"]):
+                continue
             reach = (f'send_message_to_thread threadId: {t["id"]}' if caller_is_codex()
                      else f'send "{t["title"]}"')
-            rows.append(("codex", t["title"], reach,
+            rows.append(("codex", t["id"], "-", t["title"], reach,
                          _ms_stamp(t.get("recency_at_ms"))))
     except FileNotFoundError:
-        sys.stderr.write("[board] no Codex state db found; listing Claude only.\n")
+        sys.stderr.write("[board] no Codex state db found; skipping Codex.\n")
+
+    try:
+        oc_sessions = list_opencode_sessions(args.cwd)
+    except (FileNotFoundError, sqlite3.Error):
+        oc_sessions = []
+    if oc_sessions:
+        oc_live = bool(opencode_service_url())
+        oc_counts = {}
+        for s in oc_sessions:
+            oc_counts[s["title"]] = oc_counts.get(s["title"], 0) + 1
+        for s in oc_sessions:
+            if dropped_by(exclude, s["id"], s["title"]):
+                continue
+            target_ref = s["id"] if oc_counts[s["title"]] > 1 else s["title"]
+            reach = f'send "{target_ref}"' if oc_live else "(service stopped; read-only)"
+            rows.append(("opencode", s["id"], s["status"], s["title"], reach,
+                         _ms_stamp(s.get("time_updated"))))
+
+    try:
+        agy_sessions = list_antigravity_sessions(args.cwd)
+    except (FileNotFoundError, sqlite3.Error):
+        agy_sessions = []
+    for s in agy_sessions:
+        if dropped_by(exclude, s["id"], s["title"]):
+            continue
+        rows.append(("antigravity", s["id"], s["status"], s["title"],
+                     "(read-only: export-antigravity-session)",
+                     _ms_stamp(s.get("last_modified_ms") or s.get("last_modified_time"))))
+
     if args.json:
-        json.dump([{"runtime": r, "title": t, "reach": a, "last": w} for r, t, a, w in rows],
-                  sys.stdout, indent=2)
+        json.dump(
+            [{"runtime": r, "id": sid, "status": st, "title": t, "reach": a, "last": w}
+             for r, sid, st, t, a, w in rows],
+            sys.stdout, indent=2,
+        )
         sys.stdout.write("\n")
         return 0 if rows else 1
     if not rows:
         sys.stderr.write(f"nothing titled in {args.cwd}\n")
         return 1
     rw = max([len(r[0]) for r in rows] + [len("RUNTIME")])
-    tw = max([len(r[1]) for r in rows] + [len("TITLE")])
-    aw = max([len(r[2]) for r in rows] + [len("REACH IT WITH")])
-    print(f'{"RUNTIME":<{rw}}  {"TITLE":<{tw}}  {"REACH IT WITH":<{aw}}  LAST')
-    for runtime, title, reach, when in rows:
-        print(f"{runtime:<{rw}}  {title:<{tw}}  {reach:<{aw}}  {when}")
+    sw = max([len(r[2]) for r in rows] + [len("STATUS")])
+    tw = max([len(r[3]) for r in rows] + [len("TITLE")])
+    aw = max([len(r[4]) for r in rows] + [len("REACH IT WITH")])
+    print(f'{"RUNTIME":<{rw}}  {"STATUS":<{sw}}  {"TITLE":<{tw}}  {"REACH IT WITH":<{aw}}  LAST')
+    for runtime, _sid, status, title, reach, when in rows:
+        print(f"{runtime:<{rw}}  {status:<{sw}}  {title:<{tw}}  {reach:<{aw}}  {when}")
     return 0
 
 
@@ -2068,12 +2802,30 @@ def cmd_watch(args):
         sys.stderr.write(f"\n[watch] {label}: stopped (cursor not committed).\n")
 
 
-def _label_for_id(cli_id, cwd):
-    """Best-effort title for a cliSessionId, for the return address. Never fatal."""
+def _label_for_id(any_id, cwd):
+    """Best-effort title for a session, task, or conversation id. Never fatal."""
+    if not any_id:
+        return None
+    if OPENCODE_ID_RE.match(any_id):
+        sess = _opencode_session_by_id(any_id)
+        if sess:
+            return sess["title"]
     try:
         for s in list_sessions(cwd):
-            if s.get("cliSessionId") == cli_id:
+            if s.get("cliSessionId") == any_id:
                 return s.get("title")
+    except Exception:
+        pass
+    try:
+        for s in list_codex_sessions(cwd):
+            if s.get("id") == any_id:
+                return s.get("title")
+    except Exception:
+        pass
+    try:
+        _, title = _antigravity_root(any_id)
+        if title:
+            return title
     except Exception:
         pass
     return None
@@ -2092,10 +2844,6 @@ def caller_is_codex():
     whose tool list does not expose native task messaging.
     """
     return bool(os.environ.get("CODEX_THREAD_ID")) and not caller_has_peer_channel()
-
-
-def _antigravity_app_dir():
-    return os.path.expanduser(os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or "~/.gemini/antigravity")
 
 
 def _antigravity_root(aid):
@@ -2454,6 +3202,36 @@ def _send_cloud(args, target):
     return 0
 
 
+def _send_opencode(args, target):
+    """Deliver a message to an OpenCode session through the running background service."""
+    reply_label = _label_for_id(args.reply_to, args.cwd) if args.reply_to else None
+    text = codex_envelope(args.text, args.sender, args.reply_to, reply_label)
+    try:
+        receipt = send_opencode(target["id"], text)
+    except DeliveryError as exc:
+        return _delivery_failed(target, exc)
+    delivery = receipt.get("delivery", "steer")
+    sys.stderr.write(
+        f"[relay] {target['label']!r}: submitted to OpenCode ({delivery}); "
+        "agent reading is not confirmed.\n"
+    )
+    print(json.dumps(receipt))
+    return 0
+
+
+def _send_antigravity(args, target):
+    """Antigravity's ConversationService has no send-to-existing-conversation API."""
+    read_cmd = f"jsonl2md.py export-antigravity-session {shlex.quote(target['label'])}"
+    return _delivery_failed(
+        target,
+        DeliveryError(
+            "live send to Antigravity conversations is not supported yet "
+            "(Antigravity's ConversationService has no send-to-existing-conversation API). "
+            f"Read its transcript with: {read_cmd}"
+        ),
+    )
+
+
 def cmd_send(args):
     if not args.text.strip():
         sys.stderr.write("[relay] Message is empty. Nothing was sent.\n")
@@ -2461,6 +3239,10 @@ def cmd_send(args):
     target = resolve_any_target(args.title, args.cwd, getattr(args, "kind", None))
     if target["kind"] == "codex":
         return _send_codex(args, target)
+    if target["kind"] == "opencode":
+        return _send_opencode(args, target)
+    if target["kind"] == "antigravity":
+        return _send_antigravity(args, target)
     cli_id, label = target["id"], target["label"]
     if is_cloud(cli_id):
         return _send_cloud(args, target)
@@ -2475,7 +3257,8 @@ def cmd_send(args):
     if not peer:
         return _delivery_failed(target, DeliveryError(
             "no live Claude peer receiver. Open the session in a current Claude app"))
-    text = codex_envelope(args.text, args.sender, args.reply_to, args.reply_to)
+    reply_label = _label_for_id(args.reply_to, args.cwd) if args.reply_to else None
+    text = codex_envelope(args.text, args.sender, args.reply_to, reply_label or args.reply_to)
     try:
         receipt = send_claude(peer, text, args.sender, SESSIONS_ROOT, mode=getattr(args, "from_mode", None) or "bypass")
     except DeliveryError as exc:
@@ -2491,6 +3274,16 @@ examples:
   # Codex desktop tasks: complete visible dialogue, no tools/reasoning/system context
   jsonl2md.py list-codex-sessions
   jsonl2md.py export-codex-session "Manager 2" --out /tmp
+
+  # OpenCode sessions: complete visible dialogue from opencode.db
+  jsonl2md.py list-opencode-sessions
+  jsonl2md.py export-opencode-session "Fitted clearances" --out /tmp
+  jsonl2md.py export-opencode-session "Fitted clearances" --tail 40
+
+  # Antigravity conversations: complete visible dialogue from transcript_full.jsonl
+  jsonl2md.py list-antigravity-sessions
+  jsonl2md.py export-antigravity-session "Mobile App Modernization Strategy" --out /tmp
+  jsonl2md.py export-antigravity-session "Mobile App Modernization Strategy" --tail 40
 
   # Claude Code sessions (current project on disk)
   jsonl2md.py list-sessions
@@ -2514,7 +3307,7 @@ examples:
   jsonl2md.py situation
   jsonl2md.py situation --exclude "My Own Session" --json
 
-  # From inside an agent session: that session's own title
+  # From inside an agent session: that session's own title and Model: trailer
   jsonl2md.py whoami
 
   # Hold the rules the automated callers depend on. Prints N/N, exits 1 on failure.
@@ -2537,11 +3330,12 @@ examples:
   jsonl2md.py delta "PCB clean" --tail 2   # just the last 2 exchanges
   jsonl2md.py watch "PCB clean"            # stream new turns live as they land
 
-  # Resolve across runtimes, then deliver directly to the live receiver.
-  # Same-runtime callers are directed to their native tool when it is available.
+  # Resolve across all four runtimes, then deliver directly to the live receiver.
+  # Same-runtime Claude/Codex callers are directed to their native tool when available.
   jsonl2md.py board
   jsonl2md.py send "Condenser" "The dimensions are ready to review." --from "Funnel mold"
-  jsonl2md.py send "Condenser" "..." --force-relay   # live script transport
+  jsonl2md.py send "Condenser" "..." --kind opencode   # disambiguate colliding titles
+  jsonl2md.py send "Condenser" "..." --force-relay     # live script transport
 
   # A return address lets the receiver answer through the same live routes.
   jsonl2md.py send "Build time" "Can you check the fit?" --from "Funnel mold" --reply-to "Funnel mold"
@@ -2615,16 +3409,19 @@ def cmd_selftest(args):
 
     # situation(): the untitled fold-in obeys --exclude. The helper is untitled
     # by construction, so this is the only path its own exclusion travels.
-    import types, io
+    import types, io, tempfile
     saved = (globals()["list_sessions"], globals()["peer_addresses"],
              globals()["_peer_idle_module"], globals()["session_prompts"],
-             globals()["is_cloud"])
+             globals()["is_cloud"], globals()["list_opencode_sessions"],
+             globals()["list_antigravity_sessions"])
     try:
         globals()["list_sessions"] = lambda cwd: []
         globals()["peer_addresses"] = lambda: {"deadbeef-0000": {"name": "helper-35"}}
         globals()["_peer_idle_module"] = lambda: None
         globals()["session_prompts"] = lambda s: []
         globals()["is_cloud"] = lambda cli: False
+        globals()["list_opencode_sessions"] = lambda cwd: []
+        globals()["list_antigravity_sessions"] = lambda cwd: []
         check("untitled row appears with no exclusion",
               [r["title"] for r in situation("/tmp")], ["(helper-35)"])
         check("untitled row is excluded by id",
@@ -2658,23 +3455,26 @@ def cmd_selftest(args):
     finally:
         (globals()["list_sessions"], globals()["peer_addresses"],
          globals()["_peer_idle_module"], globals()["session_prompts"],
-         globals()["is_cloud"]) = saved
+         globals()["is_cloud"], globals()["list_opencode_sessions"],
+         globals()["list_antigravity_sessions"]) = saved
 
     # Redirects send nothing. Cross-runtime sends use live receivers.
     from contextlib import redirect_stderr, redirect_stdout
     from unittest.mock import patch
     routing_cases = [
-        ("Codex to Codex redirects", {"CODEX_THREAD_ID": "caller"}, "codex", False, 1, 0, 0),
-        ("Codex forced live send", {"CODEX_THREAD_ID": "caller"}, "codex", True, 0, 1, 0),
-        ("Claude to Codex steers", {"CLAUDECODE": "1"}, "codex", False, 0, 1, 0),
-        ("shell to Codex steers", {}, "codex", False, 0, 1, 0),
+        ("Codex to Codex redirects", {"CODEX_THREAD_ID": "caller"}, "codex", False, 1, 0, 0, 0),
+        ("Codex forced live send", {"CODEX_THREAD_ID": "caller"}, "codex", True, 0, 1, 0, 0),
+        ("Claude to Codex steers", {"CLAUDECODE": "1"}, "codex", False, 0, 1, 0, 0),
+        ("shell to Codex steers", {}, "codex", False, 0, 1, 0, 0),
         ("nested Claude to Codex steers", {"CLAUDECODE": "1", "CODEX_THREAD_ID": "caller"},
-         "codex", False, 0, 1, 0),
-        ("Codex to Claude sends live", {"CODEX_THREAD_ID": "caller"}, "claude", False, 0, 0, 1),
-        ("Claude peer redirects", {"CLAUDECODE": "1"}, "claude", False, 1, 0, 0),
-        ("Claude forced live send", {"CLAUDECODE": "1"}, "claude", True, 0, 0, 1),
+         "codex", False, 0, 1, 0, 0),
+        ("Codex to Claude sends live", {"CODEX_THREAD_ID": "caller"}, "claude", False, 0, 0, 1, 0),
+        ("Claude peer redirects", {"CLAUDECODE": "1"}, "claude", False, 1, 0, 0, 0),
+        ("Claude forced live send", {"CLAUDECODE": "1"}, "claude", True, 0, 0, 1, 0),
+        ("shell to OpenCode sends live", {}, "opencode", False, 0, 0, 0, 1),
+        ("Antigravity live send refused cleanly", {}, "antigravity", False, 1, 0, 0, 0),
     ]
-    for name, runtime_env, kind, force, want_rc, want_codex, want_claude in routing_cases:
+    for name, runtime_env, kind, force, want_rc, want_codex, want_claude, want_oc in routing_cases:
         target = {"kind": kind, "id": "target-id", "label": "Target"}
         ns = types.SimpleNamespace(title="Target", cwd="/tmp", kind=None,
                                    force_relay=force, text="routing check",
@@ -2687,15 +3487,141 @@ def cmd_selftest(args):
                 }), \
                 patch(__name__ + ".send_codex", return_value={"status": "steered"}) as codex, \
                 patch(__name__ + ".send_claude", return_value={"status": "submitted"}) as claude, \
+                patch(__name__ + ".send_opencode", return_value={"status": "submitted", "delivery": "steer"}) as oc, \
                 redirect_stdout(output), redirect_stderr(output):
             rc = cmd_send(ns)
             check(name + ": result", rc, want_rc)
             check(name + ": Codex count", codex.call_count, want_codex)
             check(name + ": Claude count", claude.call_count, want_claude)
+            check(name + ": OpenCode count", oc.call_count, want_oc)
             if want_codex:
                 check(name + ": destination", codex.call_args.args[0], "target-id")
+            if want_oc:
+                check(name + ": OpenCode destination", oc.call_args.args[0], "target-id")
             if kind == "codex" and want_rc == 1:
                 check(name + ": native address", '\"threadId\": \"target-id\"' in output.getvalue(), True)
+            if kind == "antigravity":
+                check(name + ": explains unsupported", "not supported yet" in output.getvalue(), True)
+
+    # Antigravity + OpenCode speech cleaning and synthetic DB/transcript fixtures.
+    check("Antigravity extracts USER_REQUEST",
+          antigravity_user_speech("<USER_REQUEST>\nFix it.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>now</ADDITIONAL_METADATA>"),
+          "Fix it.")
+    check("Antigravity strips wrappers without USER_REQUEST",
+          antigravity_user_speech("Plain ask<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"),
+          "Plain ask")
+    check("OpenCode strips system-update",
+          opencode_user_speech("Ship it <system-update>internal</system-update>"),
+          "Ship it")
+    check("OpenCode drops relay envelope",
+          opencode_user_speech("Agent message from Peer · sent now\n\nhi"), "")
+
+    with tempfile.TemporaryDirectory(prefix="jsonl2md-self-") as tmpdir:
+        proj = os.path.realpath(os.path.join(tmpdir, "proj"))
+        os.makedirs(proj)
+        # Synthetic Antigravity DB + transcript_full.jsonl
+        agy_dir = os.path.join(tmpdir, "agy")
+        os.makedirs(agy_dir)
+        agy_db = os.path.join(agy_dir, "conversation_summaries.db")
+        with contextlib.closing(sqlite3.connect(agy_db)) as db:
+            db.execute("""CREATE TABLE conversation_summaries (
+                conversation_id text PRIMARY KEY, title text, status text,
+                parent_conversation_id text, nesting_depth integer,
+                workspace_uris text, last_modified_time text,
+                last_user_input_time text, step_count integer,
+                not_fully_idle integer, killed integer)""")
+            db.execute("CREATE TABLE conversations_fts (conversation_id text, chunk_index integer, archived integer)")
+            uri = json.dumps([f"file://{proj}"])
+            db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       ("agy-11111111", "AGY Active", "CASCADE_RUN_STATUS_RUNNING", "", 0, uri,
+                        "2026-12-05 01:00:00+00:00", "2026-12-05 00:59:00+00:00", 4, 1, 0))
+            db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       ("agy-22222222", "AGY Sub", "CASCADE_RUN_STATUS_IDLE", "agy-11111111", 1, uri,
+                        "2026-12-05 01:00:00+00:00", "2026-12-05 00:59:00+00:00", 2, 0, 0))
+            db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       ("agy-33333333", "AGY Archived", "CASCADE_RUN_STATUS_IDLE", "", 0, uri,
+                        "2026-12-05 01:00:00+00:00", "2026-12-05 00:59:00+00:00", 2, 0, 0))
+            db.execute("INSERT INTO conversations_fts VALUES ('agy-33333333', -1, 1)")
+            db.commit()
+        logs = os.path.join(agy_dir, "brain", "agy-11111111", ".system_generated", "logs")
+        os.makedirs(logs)
+        with open(os.path.join(logs, "transcript_full.jsonl"), "w") as fh:
+            for rec in (
+                {"type": "USER_INPUT", "step_index": 0, "created_at": "2026-12-05T01:00:00Z",
+                 "content": "<USER_REQUEST>\nHello AGY\n</USER_REQUEST><ADDITIONAL_METADATA>t</ADDITIONAL_METADATA>"},
+                {"type": "PLANNER_RESPONSE", "step_index": 1, "thinking": "secret", "tool_calls": [{"name": "read_file"}]},
+                {"type": "GENERIC", "step_index": 2, "content": "tool result"},
+                {"type": "PLANNER_RESPONSE", "step_index": 3, "thinking": "more", "content": "AGY reply"},
+            ):
+                fh.write(json.dumps(rec) + "\n")
+
+        # Synthetic OpenCode DB
+        oc_db = os.path.join(tmpdir, "opencode.db")
+        with contextlib.closing(sqlite3.connect(oc_db)) as db:
+            db.execute("""CREATE TABLE session_v2 (
+                id text PRIMARY KEY, parent_id text, directory text, title text,
+                time_created integer, time_updated integer, time_busy integer,
+                time_idle integer, time_archived integer, idle_outcome text)""")
+            db.execute("""CREATE TABLE session_message (
+                id text PRIMARY KEY, session_id text, type text, seq integer,
+                time_created integer, data text)""")
+            db.execute("""CREATE TABLE session_part (
+                message_id text, session_id text, ordinal integer, type text, data text)""")
+            db.execute("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       ("ses_abc123", None, proj, "OC Active", 1700000000000, 1700000002000,
+                        1700000002000, 1700000001000, None, None))
+            db.execute("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       ("ses_child1", "ses_abc123", proj, "OC Child", 1700000000000, 1700000002000,
+                        None, None, None, None))
+            db.execute("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       ("ses_arch01", None, proj, "OC Archived", 1700000000000, 1700000002000,
+                        None, None, 1700000003000, None))
+            db.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?)",
+                       ("msg_1", "ses_abc123", "user", 1, 1700000001000,
+                        json.dumps({"text": "Hello OC <system-update>drop</system-update>"})))
+            db.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?)",
+                       ("msg_2", "ses_abc123", "synthetic", 2, 1700000001500,
+                        json.dumps({"text": "Instructions from: AGENTS.md"})))
+            db.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?)",
+                       ("msg_3", "ses_abc123", "assistant", 3, 1700000002000, json.dumps({})))
+            db.execute("INSERT INTO session_part VALUES (?,?,?,?,?)",
+                       ("msg_3", "ses_abc123", 0, "reasoning", json.dumps({"text": "hidden"})))
+            db.execute("INSERT INTO session_part VALUES (?,?,?,?,?)",
+                       ("msg_3", "ses_abc123", 1, "tool", json.dumps({"name": "bash"})))
+            db.execute("INSERT INTO session_part VALUES (?,?,?,?,?)",
+                       ("msg_3", "ses_abc123", 2, "text", json.dumps({"type": "text", "text": "OC reply"})))
+            db.commit()
+
+        with patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA_DIR": agy_dir}), \
+                patch.dict(globals(), {"OPENCODE_DB": oc_db}):
+            agy_rows = list_antigravity_sessions(proj)
+            check("Antigravity lists only active top-level non-archived",
+                  [(r["title"], r["status"]) for r in agy_rows], [("AGY Active", "working")])
+            check("Antigravity dialogue strips thinking/tools/wrappers",
+                  antigravity_dialogue("agy-11111111"),
+                  [("user", "Hello AGY"), ("assistant", "AGY reply")])
+            oc_rows = list_opencode_sessions(proj)
+            check("OpenCode lists only active top-level non-archived",
+                  [(r["title"], r["status"]) for r in oc_rows], [("OC Active", "working")])
+            check("OpenCode dialogue strips synthetic/reasoning/tools",
+                  opencode_dialogue("ses_abc123"),
+                  [("user", "Hello OC"), ("assistant", "OC reply")])
+
+            board_out = io.StringIO()
+            board_ns = types.SimpleNamespace(cwd=proj, exclude=[], json=True)
+            with patch.dict(globals(), {
+                "list_sessions": lambda c: [{"cliSessionId": "c1", "title": "Claude One", "lastActivityAt": 1700000000000}],
+                "list_codex_sessions": lambda c: [{"id": "x1", "title": "Codex One", "recency_at_ms": 1700000000000}],
+                "peer_addresses": lambda: {},
+                "live_states": lambda c: {},
+                "opencode_service_url": lambda: "http://127.0.0.1:49374",
+            }), redirect_stdout(board_out):
+                rc = cmd_board(board_ns)
+            parsed_board = json.loads(board_out.getvalue())
+            check("board exits 0 with all 4 runtimes", rc, 0)
+            check("board includes all 4 runtimes",
+                  [r["runtime"] for r in parsed_board],
+                  ["claude", "codex", "opencode", "antigravity"])
 
     for prefix in RELAY_PREFIXES + ("<cross-session-message",):
         check("peer envelope is not human speech: " + prefix,
@@ -2731,7 +3657,7 @@ def main():
     )
     sub = ap.add_subparsers(
         dest="cmd",
-        metavar="{list-codex-sessions,export-codex-session,list-sessions,situation,board,recent-prompts,export-session,list-chats,export-chat,render,delta,watch,send,selftest}",
+        metavar="{list-codex-sessions,export-codex-session,list-opencode-sessions,export-opencode-session,list-antigravity-sessions,export-antigravity-session,list-sessions,situation,board,recent-prompts,export-session,list-chats,export-chat,render,delta,watch,send,whoami,selftest}",
     )
 
     p_cls = sub.add_parser(
@@ -2767,6 +3693,80 @@ def main():
     p_ces.add_argument("--out", default=".",
                        help="output directory (default: current dir)")
     p_ces.set_defaults(func=cmd_export_codex_session)
+
+    p_los = sub.add_parser(
+        "list-opencode-sessions",
+        help="list non-archived, top-level OpenCode sessions",
+    )
+    p_los.add_argument("--cwd", default=DEFAULT_CWD,
+                       help=f"project path to filter by (default: {DEFAULT_CWD})")
+    p_los.add_argument("--all-projects", action="store_true",
+                       help="list sessions across all project directories")
+    p_los.set_defaults(func=cmd_list_opencode_sessions)
+
+    p_eos = sub.add_parser(
+        "export-opencode-session",
+        help="export complete visible dialogue from OpenCode session(s) to .md",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_eos.add_argument(
+        "title",
+        nargs="?",
+        help="exact session title, or a session id / unique prefix "
+             "(use 'list-opencode-sessions' to see them); omit when using --all",
+    )
+    p_eos.add_argument("--all", action="store_true",
+                       help="export every visible OpenCode session in the target cwd")
+    p_eos.add_argument("--cwd", default=DEFAULT_CWD,
+                       help=f"project path to filter by (default: {DEFAULT_CWD})")
+    p_eos.add_argument("--all-projects", action="store_true",
+                       help="search across all project directories")
+    p_eos.add_argument("--tail", type=int, metavar="K",
+                       help="emit only the last K turns, to stdout instead of a file")
+    p_eos.add_argument("--compact", nargs="?", type=int, const=6, default=0, metavar="N",
+                       help="coalesce each run of consecutive agent turns and cut its middle, "
+                            "keeping N lines at either end (default 6); your own turns are never cut")
+    p_eos.add_argument("--out", default=".",
+                       help="output directory (default: current dir)")
+    p_eos.set_defaults(func=cmd_export_opencode_session)
+
+    p_las = sub.add_parser(
+        "list-antigravity-sessions",
+        help="list non-archived, top-level Antigravity conversations",
+    )
+    p_las.add_argument("--cwd", default=DEFAULT_CWD,
+                       help=f"project path to filter by (default: {DEFAULT_CWD})")
+    p_las.add_argument("--all-projects", action="store_true",
+                       help="list conversations across all workspaces")
+    p_las.set_defaults(func=cmd_list_antigravity_sessions)
+
+    p_eas = sub.add_parser(
+        "export-antigravity-session",
+        help="export complete visible dialogue from Antigravity conversation(s) to .md",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_eas.add_argument(
+        "title",
+        nargs="?",
+        help="exact conversation title, or a conversation id / unique prefix "
+             "(use 'list-antigravity-sessions' to see them); omit when using --all",
+    )
+    p_eas.add_argument("--all", action="store_true",
+                       help="export every visible Antigravity conversation in the target cwd")
+    p_eas.add_argument("--cwd", default=DEFAULT_CWD,
+                       help=f"project path to filter by (default: {DEFAULT_CWD})")
+    p_eas.add_argument("--all-projects", action="store_true",
+                       help="search across all workspaces")
+    p_eas.add_argument("--tail", type=int, metavar="K",
+                       help="emit only the last K turns, to stdout instead of a file")
+    p_eas.add_argument("--compact", nargs="?", type=int, const=6, default=0, metavar="N",
+                       help="coalesce each run of consecutive agent turns and cut its middle, "
+                            "keeping N lines at either end (default 6); your own turns are never cut")
+    p_eas.add_argument("--out", default=".",
+                       help="output directory (default: current dir)")
+    p_eas.set_defaults(func=cmd_export_antigravity_session)
 
     p_ls = sub.add_parser("list-sessions", help="list titled desktop + VSCode-extension Claude Code sessions")
     p_ls.add_argument("--cwd", default=DEFAULT_CWD,
@@ -2822,13 +3822,13 @@ def main():
 
     p_board = sub.add_parser(
         "board",
-        help="both runtimes in one roster: every Claude session and Codex task, "
-             "and the call that reaches each",
+        help="all four runtimes in one roster: Claude, Codex, OpenCode, and Antigravity, "
+             "their live status, and the call that reaches each",
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p_board.add_argument("--exclude", action="append", default=[], metavar="SESSION",
-                         help="leave a session out by cliSessionId; repeatable")
+                         help="leave a session out by title or id prefix; repeatable")
     p_board.add_argument("--json", action="store_true", help="emit the rows as JSON")
     p_board.add_argument("--cwd", default=DEFAULT_CWD,
                          help=f"project path to filter by (default: {DEFAULT_CWD})")
@@ -2913,20 +3913,20 @@ def main():
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p_send.add_argument("title", help="exact session title (see list-sessions) or a cliSessionId")
+    p_send.add_argument("title", help="exact title (see board) or a session/task/conversation id")
     p_send.add_argument("text", help="the message to deliver into that session")
     p_send.add_argument("--from", dest="sender", default=None,
                         help="optional label for who is sending (shown to the receiving agent)")
     p_send.add_argument("--reply-to", dest="reply_to", default=None,
                         help="your OWN session/task id or title, given to the receiver as a return address")
-    p_send.add_argument("--kind", choices=["claude", "codex"], default=None,
-                        help="disambiguate when one title names a session in both runtimes "
-                             "(default: resolve across both and fail loud on a collision)")
+    p_send.add_argument("--kind", choices=["claude", "codex", "opencode", "antigravity"], default=None,
+                        help="disambiguate when one title names a session in multiple runtimes "
+                             "(default: resolve across all four and fail loud on a collision)")
     p_send.add_argument("--force-relay", action="store_true",
                         help="use the live script transport instead of redirecting to a native tool")
     p_send.add_argument("--from-mode", dest="from_mode", choices=["bypass", "prompting"], default=None,
-                        help="the permission class to assert, which must be the RECEIVER's for it to deliver unasked: derived from its cloud record when omitted (bypass for a session on this Mac)"
-                             "delivers unasked only from its own class (default: bypass)")
+                        help="the permission class to assert, which must be the RECEIVER's for it to deliver unasked: "
+                             "derived from its cloud record when omitted (default: bypass for a session on this Mac)")
     p_send.add_argument("--cwd", default=DEFAULT_CWD, help=f"project path (default: {DEFAULT_CWD})")
     p_send.set_defaults(func=cmd_send)
 
