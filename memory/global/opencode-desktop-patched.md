@@ -17,4 +17,4 @@ Derek asked for it in his words: "How do I archive? Archiving is my primary acti
 - Quitting the app left its background service (`opencode-cli serve --service`) running, and the relaunched app reconnected. A test run in the service was not touched. Measured once.
 - Right-clicking in OpenCode needs full-screen computer-use control; app_click refuses context menus.
 
-Related: [[harness-three-way-eval-in-flight]], [[third-harness-27b-in-flight]].
+Related: [[opencode-api-returns-keys]], [[harness-eval-rig]].

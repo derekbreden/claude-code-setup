@@ -16,4 +16,3 @@ On 2026-11-20 the lid's aft snap pair for reservoir A was drawn with every tube 
 
 **How to apply (my reading, not his instruction):** before building a feature into a crowded spot, measure what pins the spot and what a shift of each neighbour would buy. In the report, say which positions were held and what that cost, and give the recommendation with positions free. Look for a fit he has already settled for the same case: his east-wall tube snap has one wing fixed on a corbel, and the wing settings and his words are in its commits (`git log -- hardware/print-tests/tube-snap-corbel`).
 
-Related: [[re-recommend-when-findings-change]], [[questions-are-not-instructions]], [[check-history-before-calling-open]].

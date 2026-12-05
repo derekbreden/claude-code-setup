@@ -24,6 +24,5 @@ What the repo held of it:
 
 Where it stands: on 2026-11-21 he clicked "Yes, write it" (a button this session wrote) and ff7fc14f1 put two paragraphs at the top of regulatory.md, in first person, joined from his own sentences; the commit's `Derek:` trailers carry the April 16 and May 20 statements and names the export files. His reading of the written words is not recorded here. Left out because he never said it as a goal: what to do with a rule that does apply. His September words to Codex would supply it ("make our best attempt to meet that requirement"; "Not a cautious estimate, not a cover-your-ass estimate, just a best effort as to what is most likely to be true"); I asked him whether to add a sentence from them. He named the session "Liability" that day.
 
-Related: [[check-history-before-calling-open]].
 
 Index line before its 2026-11-27 trim: his April 16 and May 20 words on listings and liability, in session exports; regulatory.md opens with them since ff7fc14f1

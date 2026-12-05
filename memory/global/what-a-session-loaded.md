@@ -23,6 +23,4 @@ Hash and diff these across sessions before calling something a recent change.
 
 Derek replaced MEMORY.md himself on 2026-09-28, which took 137 entries out of the index. His words that morning: "Every agent puts too much trust in past agents, and it just creates a horrible mess." Do not restore the old memories. Put tool knowledge in the repo's docs.
 
-Related: [[diagnosing-slow-agents]], [[check-history-before-calling-open]]
-
-Index line before its 2026-11-13 trim: transcripts record each session's CLAUDE.md/MEMORY.md, system prompt, model, effort; diff them before blaming a change; Derek's 09-28 memory reset is his
+Related: [[diagnosing-slow-agents]]

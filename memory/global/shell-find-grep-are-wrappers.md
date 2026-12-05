@@ -27,7 +27,3 @@ A colon right after a variable is a history modifier: in `"+$ref:refs/watch/$nam
 zsh applies history modifiers to a bare `$VAR:` too: `git show $C:hardware/x.json` took `:h` as "head of path" and asked git for `.ardware/x.json` (2026-11-20). Write `"${C}:hardware/x.json"`. Inside double quotes it happens too: `"$C:AGENTS.md:108"` takes `:A` (absolute path) and `"$C:tools/x"` takes `:t` (tail), and `git why link` then answers "expected <commit>:<path>:<line[-end]>" (2026-11-26). `"$C:$PATHVAR"` is safe, because `:$` is no modifier.
 
 **How to apply:** for age tests that guard a deletion, use `touch -t <stamp> ref` plus `-newer ref`, or call `/usr/bin/find` explicitly. Cross-check repo references with `git grep --untracked`. Run `type find grep rm` before relying on any tool's exact semantics. Chain steps that must stop on failure with `&&`, never `set -e`.
-
-Index line before its 2026-11-13 trim: Bash `find` is bfs; zsh `log` shadows /usr/bin/log; `set -e` is a no-op; zsh doesn't split `$VAR`; no `timeout`; `git grep -E` has no `\b` (2026-11-11)
-
-Index line before its 2026-11-27 trim: `find` is bfs; `set -e` is a no-op; zsh doesn't split `$VAR`; no `timeout`; `$VAR:path` applies a modifier, write `${VAR}:path`

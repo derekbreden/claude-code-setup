@@ -16,6 +16,6 @@ On 2026-11-05 I told the enclosure session to measure its step "before and after
 - the message of the commit that converted or last changed the step (`git log -- <step's program>`);
 - `tools/hsm/conversion-results/`.
 
-Then check that the step's inputs haven't changed since: intersect its graph.json `reads` with `git diff --name-only <that commit> HEAD`. If nothing changed, the recorded number is the before, and only the after is measured. Related: [[pick-the-metric-yourself]].
+Then check that the step's inputs haven't changed since: intersect its graph.json `reads` with `git diff --name-only <that commit> HEAD`. If nothing changed, the recorded number is the before, and only the after is measured.
 
 Index line before its 2026-11-13 trim: a step's before is usually in the commit that made it; check its graph.json reads against git diff, and measure only the after (2026-11-05)

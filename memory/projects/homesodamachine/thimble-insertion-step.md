@@ -15,4 +15,4 @@ As of 2026-10-10, `faucet-shell/ASSEMBLY.md` step 5, `assembly/faucet-and-umbili
 He likes the force: "This gives me confidence we have a very tight seal even if the TPU fails/degrades/compresses in some ways over time." Don't propose loosening the fit (the queued CAD changes in `tpu-o-ring/print-log.md` §4). Help apply the force instead. Concept tools are in the artifact https://claude.ai/artifact/SgqijdcoJgi5ihSSnn8JyU (T-handle collar, lever press, barrel).
 
 **Why:** a session read the docs and reasoned about pushing through the shell's neck, which Derek found baffling.
-**How to apply:** for anything about this joint, assume a bare donor on the bench. Check [[check-history-before-calling-open]] before calling the thimble's hardness or order open.
+**How to apply:** for anything about this joint, assume a bare donor on the bench. Check git history (`git log -S`) before calling the thimble's hardness or order open.

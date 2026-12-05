@@ -1,6 +1,6 @@
 ---
 name: side-projects-in-icloud-archive
-description: Non-soda folders from ~ and ~/Developer live in iCloud Drive/Archive since 2026-10-29; tscircuit-forks and soda-edit stay local because repo docs name their paths
+description: Non-soda folders from ~ and ~/Developer live in iCloud Drive/Archive since 2026-10-29; tscircuit-forks stays local because HSM PCB docs name its path
 metadata:
   node_type: memory
   type: reference
@@ -15,8 +15,6 @@ On 2026-10-29, at Derek's go-ahead, folders unrelated to the soda machine moved 
 
 Their `node_modules` were deleted first; each has a package-lock.json.
 
-`~/Developer/tscircuit-forks` and `~/Developer/soda-edit` stay local. `hardware/pcb/pcba/FORKS.md` names the forks' checkout path, and `marketing/video/workflow.md` keeps the video working dir off iCloud because iCloud evicts files mid-encode.
+`~/Developer/tscircuit-forks` stays local because HSM's `hardware/pcb/pcba/FORKS.md` names its checkout path.
 
 Related: [[archived-transcripts-in-icloud]]
-
-Index line before its 2026-11-13 trim: non-soda folders (truce, tts, flint.js, …) moved to iCloud Drive/Archive on 2026-10-29; tscircuit-forks and soda-edit stay put on purpose

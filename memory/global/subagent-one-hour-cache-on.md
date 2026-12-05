@@ -40,5 +40,3 @@ subagent run one 200-second command in the foreground. "Command was moved to the
 its job. A normal return means it can go. Take the test line out afterwards.
 
 Related: [[pgrep-wait-matches-itself]], [[fable-reads-derek-literally]]
-
-Index line before its 2026-11-27 trim: in ~/.claude/settings.json since 2026-11-22 as a trial; why; Derek's note to consider removing it as Claude Code changes; how to check whether it still does anything

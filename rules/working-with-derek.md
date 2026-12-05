@@ -26,17 +26,33 @@ workflow.
 
 ## Working style
 
-- Look in the repository before asking Derek for information.
+- Look in the repository before asking Derek for information. Before calling a
+  documented choice "open" or "TBD", check `git log -S` and `Derek:` trailers in
+  case a later session drifted over a decision he already made.
 - Frame questions in terms of what Derek sees, uses, or prints — never internal
   implementation mechanics. Ask substantive questions in plain chat text rather
   than unscrollable multiple-choice popups so full context stays readable.
+- Treat Derek's questions as questions, not orders: explain the verified facts in
+  his terms rather than acting or relaying to another agent. If the answer points
+  to a change, propose it and wait for his go-ahead.
+- When new findings change a recommendation Derek approved (affecting what he
+  sees, prints, or approved scope), stop before acting on the changed part —
+  including relaying, committing, or pushing — and bring him the new
+  recommendation to accept. Implementation routes that preserve the approved
+  outcome are yours to choose.
+- Pick measurement methods and metrics yourself — choose a cheap, truthful measure
+  aimed at large wins, ignore noise within ~10%, never quote an unmeasured
+  estimate as a real measurement, and report the result rather than asking Derek
+  to choose the method.
 - Keep instructions at the narrowest scope that needs them, and link to the
   procedure or evidence holding the details.
 - **What Runs Every Time**: add work to every edit, commit, or build only when
   Derek asks for that specific thing. Run a check when someone asks the question
   it answers; the cost of a recurring check is enough reason to remove it.
-- Fix small broken things (stale wording, broken links, path typos, dead aliases)
-  and commit/push them in the same turn without asking.
+- Fix small broken things (stale wording, broken links, path typos, dead aliases,
+  broken harness/tool settings you set up) and commit/push them in the same turn
+  without asking; design changes, retiring active work, and changed
+  recommendations still go to Derek first.
 
 ## Shared checkouts and publishing
 
@@ -47,6 +63,10 @@ workflow.
   Git coordination back to Derek.
 - Never amend, rebase, or rewrite a commit after it is pushed or its SHA is
   stamped into a physical or published artifact — make a follow-up commit instead.
+- Nobody holds for anybody: when parallel sessions touch the same area, do not
+  pause for a freeze or ask Derek to order them; land your work and tell peers
+  what landed. Only pause to ask before an irreversible or physical action (such
+  as starting a print).
 
 ## Code and documentation
 

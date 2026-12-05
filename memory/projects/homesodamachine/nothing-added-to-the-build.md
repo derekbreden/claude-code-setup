@@ -20,6 +20,6 @@ I then started building that audit into the build: per-tube failure lists in `to
 
 **How to apply:** When something could go missing or wrong in a build, make the build go on without it and let the site say so. Do not propose failing the build, do not ask whether to publish, and do not add reporting to it. Before building anything he describes as a need ("we need X"), ask whether he wants it built now and where it should run. Also mine to remember: internal refactoring of a producer's sources makes the next build rerun that producer and everything downstream for nothing he sees, and moving lines in geometry-making files republishes payloads; that is a cost against the same measure.
 
-Related: [[installed-machine-typed-rewrite]], [[ask-in-his-terms]], [[questions-are-not-instructions]], [[pick-the-metric-yourself]].
+Related: [[installed-machine-typed-rewrite]].
 
 Index line before its 2026-11-13 trim: the one measure is time from an agent's change to Derek seeing it on the site; never stop the build or add reporting/checks to it; publish with the part missing and don't ask; "Not seeing things is the worst" (2026-11-12)

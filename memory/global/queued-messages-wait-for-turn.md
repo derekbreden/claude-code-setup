@@ -15,5 +15,3 @@ On 2026-11-05 the enclosure session ("Enclosure build step in Rust, no Python") 
 **How to apply:** when a message changes what a busy session should be doing, stop its turn right after sending, then check with `list_events` that the message reached it. When several queued messages go out, send one current brief rather than a chain of corrections the session will read oldest first. Related: [[relay-send-to-codex]].
 
 **But not a session Derek is driving himself.** On 2026-11-06 I stopped "Enclosure display LED pins", Derek's own session, to deliver a relay he had approved. The stop landed on a tool call the session had in flight, and the session read it as "The user doesn't want to proceed with this tool use". It then told Derek he had rejected its `git status`, and it read my brief as answering his "implement it", which it didn't. Stop only sessions you started. For one Derek is driving, let the message queue and tell him it's waiting there.
-
-Index line before its 2026-11-13 trim: a message to a mid-turn session waits until the turn ends; stop_session ends it so the message runs next; send one current brief (2026-11-05)

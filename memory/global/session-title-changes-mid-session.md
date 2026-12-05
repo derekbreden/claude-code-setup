@@ -13,10 +13,7 @@ commits. The compaction summary written before the rename carried the old title,
 `f1e533175` went out with it in its `Session:` trailer. The hook lands and pushes each commit, so
 the trailer stays as pushed.
 
-- `python3 ~/Developer/harness/jsonl2md/jsonl2md.py whoami` prints the current title in
-  about a second.
+- `jsonl2md whoami` (or `python3 ~/Developer/harness/jsonl2md/jsonl2md.py whoami`) prints the current title in about a second.
 - A title without `(auto-generated)` is one Derek typed.
 
 Related: [[tracing-provenance-in-transcripts]]
-
-Index line before its 2026-11-13 trim: Derek can name a session while it runs; a compaction summary keeps the old title, so read whoami before each commit's trailer (2026-11-13)

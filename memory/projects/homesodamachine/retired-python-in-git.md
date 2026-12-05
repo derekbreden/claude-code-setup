@@ -18,4 +18,4 @@ Counting stale names needs the Markdown links parsed. A plain search for `.py` i
 
 `tools/hsm/print-prep/src/slice.rs` and `tools/hsm/shared-data/src/cooling.rs` name `/cadlib/petgf_cooling.py` on purpose: they recognize the old post-process script inside saved print projects.
 
-Related: [[check-history-before-calling-open]], [[shell-find-grep-are-wrappers]].
+Related: [[shell-find-grep-are-wrappers]].

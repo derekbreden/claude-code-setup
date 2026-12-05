@@ -1,19 +1,16 @@
 ---
 name: chrome-check-which-browser
-description: "With Chrome closed on the Mac, Claude in Chrome's only connected browser is the Windows work laptop's, and every Chrome tool acts there without warning; list_connected_browsers shows which is which"
+description: "In Claude in Chrome, when Chrome is closed on the Mac the only connected browser is Derek's Windows work laptop and tools act there silently; check list_connected_browsers for osPlatform macOS"
 metadata:
-  node_type: memory
   type: reference
-  originSessionId: e88264cc-127b-47c3-ae52-fbbedde30ce1
-  modified: 2026-11-01T03:43:05.887Z
+  model: Antigravity, gemini-4-neon, xhigh effort
 ---
 
-Claude in Chrome acts on whichever browser is connected. When Chrome isn't running on the Mac, the only one is the Windows work laptop's: `list_connected_browsers` reports it as "Browser 1", osPlatform Windows, isLocal false, inUse true. `tabs_context_mcp`, `navigate` and the rest then run there with no warning. A Mac browser would show a macOS platform, and `select_browser` takes its deviceId.
+This applies to **Claude in Chrome** (`browse` in Antigravity and OpenCode connects only to local Chrome on this Mac).
 
-Seen 2026-10-31, after a session had already run Amazon order-history and Gmail searches in the Windows Chrome. The tell was Amazon asking for a fresh sign-in: that Chrome isn't signed in to Amazon, though Gmail is. Derek hadn't started Chrome on the Mac. Once he had, the Mac's browser took a few minutes to show up in the list, as "Browser 1", osPlatform macOS, onThisComputer true. `select_browser` with its deviceId moved the session to it, and it was signed in to Amazon.
+Claude in Chrome acts on whichever browser is connected. When Chrome is not running on this Mac, the only connected instance is Derek's Windows work laptop: `list_connected_browsers` reports `osPlatform: Windows`, `isLocal: false`, `inUse: true`, and `tabs_context_mcp`, `navigate`, and other tools run there without warning (a tell is Amazon asking for sign-in while Gmail is signed in).
 
-`switch_browser` sends a connect prompt to every Chrome that has the extension, the work laptop's included.
+- Check `list_connected_browsers` before acting and confirm `osPlatform: macOS` / `onThisComputer: true`. If needed, call `select_browser` with the Mac browser's `deviceId` (after Derek starts Chrome on the Mac, it can take a few minutes to appear).
+- Avoid `switch_browser`: it sends a connect prompt to every Chrome with the extension, including the work laptop.
 
-Related: [[finding-recent-purchases]], [[web-research-routes]].
-
-Index line before its 2026-11-13 trim: with Chrome closed on the Mac, the Chrome tools act on the Windows work laptop silently; list_connected_browsers shows osPlatform (2026-10-31)
+Related: [[web-research-routes]].

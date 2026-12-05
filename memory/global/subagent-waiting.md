@@ -69,5 +69,3 @@ Reading the binary: it is a Bun build with the JavaScript as text;
 finds a message's wording and the code beside it in seconds. Minified names differ per chunk.
 
 Related: [[what-a-session-loaded]], [[turn-end-markers]], [[diagnosing-slow-agents]]
-
-Index line before its 2026-11-27 trim: 2026-11-22 tests: a background subagent's command survives its reply and the agent is woken when it ends (not while its lead is in a first turn); `subagentPromptCacheTtl: "1h"` lifts the 3-minute cut-off; reading the app's Claude Code binary

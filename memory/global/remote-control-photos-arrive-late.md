@@ -17,5 +17,3 @@ Eleven photos arrived about ten minutes later as a separate message, in the midd
 - A user message that arrives mid-turn is delivered at the next tool-call boundary.
 - The same folder kept `1.webp` from the session's first screenshot, so the numbering runs across
   the whole session.
-
-Index line before its 2026-11-13 trim: photos he mentions can come minutes after his text as a second message; they land in /private/tmp/claude-501/<project>/<session>/images at 2000 px, not ~/.claude/uploads (2026-11-12)

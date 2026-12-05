@@ -1,23 +1,32 @@
 ---
 name: antigravity-desktop-setup
-description: "Antigravity (app + agy CLI) set up like Claude Code/Codex on 2026-11-28: Turbo, * reads/writes, shared memory rules, Claude hooks bridge, hsm and browse (his Chrome) MCP; a hidden project file blocked re-adding the repo"
+description: "Antigravity (desktop app + agy CLI) operational quirks and conversation_summaries.db forensic queries; config and hook event table live in ~/Developer/harness/antigravity/README.md"
 metadata:
-  node_type: memory
-  type: project
-  originSessionId: ace6be74-d1e6-4487-ac28-f690bb5ca60e
-  modified: 2026-11-30T08:06:35.990Z
+  type: reference
+  model: Antigravity, gemini-4-neon, xhigh effort
 ---
 
-Derek installed Google's Antigravity desktop app and a Google AI Pro plan on 2026-11-28 and asked: "I'd like to get Antigravity desktop to behave as much like my current harnesses as possible, like with Claude Code and Codex where it just reads everything." Setup lives in `~/Developer/harness/antigravity/` (commit 807fa23, pushed) and is linked into `~/.gemini/config/` (hooks.json, mcp_config.json, rules/memory-notes.md, rules/memory-index.md); its README has the event table.
+Antigravity's global setup lives in `~/Developer/harness/antigravity/` and is linked into `~/.gemini/config/` by `~/Developer/harness/install.sh` (`hooks.json` running `hooks-bridge.py`, `mcp_config.json`, `skills/relay`, and `rules/{working-with-derek,commits-and-provenance,memory,global-memory,chrome}.md`). See `~/Developer/harness/antigravity/README.md` for permissions (Turbo, `*` reads/writes, Send Immediately + `Alt+M`), `browse` MCP, and the hook event mapping.
 
-- Permissions are app settings (Settings > General > Permissions, Advanced > Tool permissions), stored in `~/.gemini/config/config.json` userSettings: Turbo preset, enableTerminalSandbox false, nonWorkspaceFileAccessPolicy ALLOW, globalPermissionGrants allow read_file(*) and write_file(*).
-- The app reads hooks.json and mcp_config.json at launch; rules load live. After Derek's restart that evening the app's conversations ran through the bridge (an underived-measurement note was delivered) and Installed > MCP Servers showed 1.
-- His word, 2026-11-28: "I'd like the default behavior to be send asap not queued for end of turn." Settings > General > Input Box > Queued messages is Send Immediately (`queuedMessageDeliveryStrategy: MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION`); the CLI's `queuedMessages` is `send-immediately`. The app's own shortcut hint is behind the hover-only (i) there; Google's settings page gives Alt+M for sending one message the other way.
-- Projects are files in `~/.gemini/config/projects/<uuid>.json`. A project the app saved but never listed made every later "Create Project" fail with "Project with name ... already exists"; moving that file aside and creating the project again fixed it.
-- The app's folder picker (Open panel) ignores background clicks; picking a folder there needed full-screen control.
-- Antigravity's tool names differ from its docs: the hook sees `read_file` (Path), `write_file` (Path, Content), `edit_file` (Path, Target, Replacement), `run_command` (CommandLine). Transcripts: `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl`; the final reply is the last PLANNER_RESPONSE with content.
-- Where Neon's conversations are indexed (found 2026-11-30 while reading them for Derek's "how is Neon doing"): `sqlite3 ~/.gemini/antigravity/conversation_summaries.db`, table `conversation_summaries`, holds each conversation's title, `parent_conversation_id`, `nesting_depth` (1 is a subagent), `agent_name` and `last_user_input_time`. A transcript line is one step: `USER_INPUT` (Derek's words inside `<USER_REQUEST>`), `PLANNER_RESPONSE` (`content`, `thinking`, `tool_calls` as a Python-repr string, token counts), `GENERIC` (a tool result; `error` holds a hook denial); `created_at` is UTC. Derek renames conversations, so a commit's `Session:` trailer can carry an older title than the sidebar shows. Neon's commits list with `git log --format='%h|%(trailers:key=Model,valueonly)|%s' | grep Antigravity`. In zsh, `git show $C:hardware/...` eats the `:h` as a modifier; write `"${C}:hardware/..."`.
-- Running Neon sessions do not appear in Claude's session tools. On 2026-11-30 Derek put the same request to a Claude session and to two Neon conversations at once, and they edited the same files minutes apart. `select title, status, datetime(last_modified_time,'localtime') from conversation_summaries where last_modified_time > datetime('now','-30 minutes')` shows which are `CASCADE_RUN_STATUS_RUNNING`; `git status` shows their uncommitted files.
-- His words, 2026-11-28: "Is there no way to get Neon to use Chrome as I have Claude and Codex do?" then "Yes, add it". `browse` (the server and extension OpenCode uses, paired with Chrome on this Mac) is in mcp_config.json, and rules/chrome.md (always on) says to use it when opening a page for him and what stays his to do; commit 345210c. Turbo runs MCP calls without asking. Hooks see an MCP call as `call_mcp_tool` {ServerName, ToolName, Arguments}. A headless Flash run opened the Taig lathe page in his Chrome, read title and price, closed its tab (55 s). The app needs a restart from the Dock to load it. Antigravity's own browser (side panel, personal accounts) is separate: no sign-ins, driven by a Flash subagent; Google's `/browser` Chrome route is CLI and business accounts only.
+### Operational quirks
 
-Related: [[harness-three-way-eval-in-flight]], [[opencode-desktop-patched]], [[opencode-api-returns-keys]].
+- **Restart required for servers/hooks:** Antigravity reads `hooks.json` and `mcp_config.json` only at launch (restart from the Dock after changing them); rules and skills load live.
+- **Hidden project JSON bug:** Projects are files in `~/.gemini/config/projects/<uuid>.json`. A project saved there without appearing in the UI causes every later "Create Project" to fail with `Project with name ... already exists`; moving that file aside and recreating the project fixes it.
+- **Folder picker (Open panel):** The app's Open panel ignores background clicks; picking a folder there requires full-screen computer-use control.
+- **Actual hook tool names:** Antigravity's hook payloads use `read_file` (`Path`), `write_file` (`Path`, `Content`), `edit_file` (`Path`, `Target`, `Replacement`), `run_command` (`CommandLine`), and `call_mcp_tool` (`ServerName`, `ToolName`, `Arguments`) — not the documented `view_file` names. `hooks-bridge.py` normalizes them to Claude tool names.
+- **`browse` vs built-in browser:** `browse` in `mcp_config.json` drives Derek's Chrome on this Mac (with his profile and sign-ins); Turbo runs MCP calls without asking. Antigravity's own built-in side-panel browser has no sign-ins and runs via a Flash subagent; Google's `/browser` Chrome route is CLI and business accounts only.
+
+### Reading Antigravity transcripts and live sessions
+
+- **Database:** `sqlite3 ~/.gemini/antigravity/conversation_summaries.db`, table `conversation_summaries`, stores `title`, `status`, `parent_conversation_id`, `nesting_depth` (`1` = subagent), `agent_name`, `last_user_input_time`, and `last_modified_time`.
+- **Active sessions (invisible to Claude's session tools):**
+  ```sql
+  select title, status, datetime(last_modified_time, 'localtime')
+  from conversation_summaries
+  where last_modified_time > datetime('now', '-30 minutes');
+  ```
+  Running conversations have status `CASCADE_RUN_STATUS_RUNNING`. Check `git status` before editing shared files when Antigravity sessions may be active alongside Claude/Codex.
+- **Transcripts:** `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl` (CLI: `~/.gemini/antigravity-cli/brain/<id>/...`). Each line is one step with UTC `created_at`: `USER_INPUT` (Derek's words inside `<USER_REQUEST>`), `PLANNER_RESPONSE` (`content`, `thinking`, `tool_calls` as Python-repr, token counts — the final reply is the last one with content), and `GENERIC` (tool results; `error` holds hook denials).
+- **Commits:** Derek can rename conversations, so a commit's `Session:` trailer may show an older title than the sidebar. List Antigravity commits with `git log --format='%h|%(trailers:key=Model,valueonly)|%s' | grep Antigravity`.
+
+Related: [[harness-eval-rig]], [[opencode-desktop-patched]], [[opencode-api-returns-keys]], [[shell-find-grep-are-wrappers]].

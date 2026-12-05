@@ -16,4 +16,4 @@ Say "is not routed", "is not made", "is not in the machine". Never "can't be rou
 
 **How to apply:** Describe what was observed, in the present tense: "is not routed", "the build left it out", "its sweep ended in an error". Check a question or a button label for "can't" and "cannot" before sending it. Do not propose or build anything that tries to find out whether a route exists. His words are in `hardware/concerns.md` under "Designed and built".
 
-Related: [[nothing-added-to-the-build]], [[site-status-marks]], [[ask-in-his-terms]].
+Related: [[nothing-added-to-the-build]], [[site-status-marks]].
