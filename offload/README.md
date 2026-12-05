@@ -26,8 +26,13 @@ place. An unarchived conversation gets its files back on the next run.
 OpenCode keeps its session history in one live SQLite database
 (`~/.local/share/opencode/opencode.db`), which is not symlink-offloaded.
 
-Any iCloud copy under `Agent transcripts` is evicted from the disk once iCloud
-reports it uploaded and it has gone a day without a write.
+Before moving each transcript file into iCloud Drive, `transcript_offload.py`
+indexes its dialogue, metadata, compact tool ledger, and raw byte offsets into
+the local SQLite FTS5 database at `~/.local/share/transcript-index/index.db`
+(and runs a fast local sync of Codex, Antigravity, and OpenCode on `--apply`
+runs). Any iCloud copy under `Agent transcripts` (excluding `.DS_Store`) is
+evicted from disk once iCloud reports it uploaded and it has gone a day without
+a write.
 
 The Claude desktop app reads a transcript only from a regular file inside real
 directories, so it shows an offloaded session's transcript as unavailable.
@@ -35,8 +40,10 @@ Unarchiving the session brings its files back on the next run. The Claude Code
 CLI reads and appends through the symlinks, and iCloud downloads an evicted
 copy on first read.
 
-ripgrep skips symlinks unless given `-L`. Every file a search reads is
-downloaded again and evicted a day later.
+To search archived transcripts without downloading gigabytes from iCloud, use
+`transcript-index search "<query>"` (or `jsonl2md search "<query>"`). Do not run
+`rg -L` or `grep -R` across offloaded symlink directories; `walkguard` blocks
+those walks.
 
 ## Use
 

@@ -46,10 +46,15 @@ posts, deletions, and account changes to Derek.
 - **Hidden project JSON bug:** Projects live in `~/.gemini/config/projects/<uuid>.json`.
   An unlisted project file blocks "Create Project" with `already exists` until moved
   aside.
-- **`conversation_summaries.db`:** `~/.gemini/antigravity/conversation_summaries.db`,
-  table `conversation_summaries`, stores `title`, `parent_conversation_id`,
-  `nesting_depth`, `status`, and `last_user_input_time`. Transcripts live at
-  `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl`.
+- **`conversation_summaries.db`:** `~/.gemini/antigravity/conversation_summaries.db`
+  holds `conversation_summaries` (`title`, `parent_conversation_id`,
+  `nesting_depth`, `status`, `last_user_input_time`) and `conversations_fts`
+  (a local FTS5 table indexing `title`, `workspace`, `project`, `user_body`, and
+  `agent_body` for top-level conversations including archived ones; `chunk_index >= 0`
+  holds text and `chunk_index = -1` holds `archived = 1`). Full transcripts live
+  at `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl`
+  (and `jsonl2md` / `transcript-index` fall back to `conversations_fts` when the
+  JSONL is offloaded in iCloud).
 - **`browse` MCP vs built-in side-panel browser:** Antigravity's built-in side-panel
   browser has no sign-ins; `/browser` Chrome routing is CLI and business accounts
   only.

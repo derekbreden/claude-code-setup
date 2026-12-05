@@ -1,0 +1,313 @@
+#!/bin/bash
+# Production tree-walk guard for search commands (rg, grep, find, fd, bfs, ugrep, ag).
+#
+# Prevents recursive searches from walking $HOME, ~/Library, iCloud Drive
+# ("Mobile Documents"), /, /Users, or following symlinks into offloaded agent
+# transcript folders (which silently triggers multi-gigabyte iCloud downloads
+# that continue even after the command is killed).
+#
+# Usage:
+#   1. Symlinked in ~/.local/bin/{rg,grep,find,fd,bfs,ugrep,ag} -> walkguard
+#      Checks target paths and execs the real binary further down PATH.
+#   2. Called as `walkguard --check <tool> [args...]` by wrapper scripts
+#      (e.g. opencode/shell-tools/bin/{find,grep}); exits 0 if safe, 2 if refused.
+#
+# Escape hatch: set WALKGUARD_ALLOW=1 to bypass for a deliberate manual search.
+
+set -u
+
+check_only=0
+if [ "${1:-}" = "--check" ]; then
+  check_only=1
+  shift
+  name="${1:-grep}"
+  shift || true
+else
+  name="$(basename "$0")"
+fi
+
+exec_real() {
+  if [ "$check_only" -eq 1 ]; then
+    exit 0
+  fi
+  local self_dir
+  self_dir="$(cd "$(dirname "$0")" && pwd)"
+  local script_real_dir
+  script_real_dir="$(cd "$(dirname "$(readlink "$0" 2>/dev/null || printf '%s' "$0")")" 2>/dev/null && pwd || printf '%s' "$self_dir")"
+  local IFS=:
+  local dir
+  for dir in $PATH; do
+    [ -z "$dir" ] && continue
+    [ "$dir" = "$self_dir" ] && continue
+    [ "$dir" = "$script_real_dir" ] && continue
+    if [ -x "$dir/$name" ] && [ ! -d "$dir/$name" ]; then
+      exec "$dir/$name" "$@"
+    fi
+  done
+  echo "$name: command not found" >&2
+  exit 127
+}
+
+if [ "${WALKGUARD_ALLOW:-0}" = "1" ]; then
+  exec_real "$@"
+fi
+
+# Quick pass-through for help/version queries.
+for arg in "$@"; do
+  case "$arg" in
+    --help|--version|-V) exec_real "$@" ;;
+  esac
+done
+
+HOME_NORM="${HOME%/}"
+CLAUDE_PROJ="$HOME_NORM/.claude/projects"
+CODEX_ARCH="$HOME_NORM/.codex/archived_sessions"
+AGY_BRAIN="$HOME_NORM/.gemini/antigravity/brain"
+
+# Normalize a candidate path without touching or hydrating files.
+normalize_path() {
+  local raw="$1"
+  case "$raw" in
+    "~") raw="$HOME_NORM" ;;
+    "~/"*) raw="$HOME_NORM/${raw#"~/"}" ;;
+  esac
+  # If it's a relative path, anchor to PWD.
+  case "$raw" in
+    /*) ;;
+    *) raw="${PWD%/}/$raw" ;;
+  esac
+  # Collapse /./ and trailing /; if it's an existing directory, resolve logical .. safely.
+  if [ -d "$raw" ] && [ ! -L "$raw" ]; then
+    local resolved
+    resolved="$(cd -P "$raw" 2>/dev/null && pwd -P)" && raw="$resolved"
+  else
+    # Pure lexical collapse for .. and . segments so nonexistent or symlink paths still match.
+    local parts=() seg
+    local IFS=/
+    for seg in $raw; do
+      case "$seg" in
+        ""|".") continue ;;
+        "..")
+          if [ "${#parts[@]}" -gt 0 ]; then
+            unset 'parts[${#parts[@]}-1]'
+            parts=("${parts[@]}")
+          fi
+          ;;
+        *) parts+=("$seg") ;;
+      esac
+    done
+    if [ "${#parts[@]}" -eq 0 ]; then
+      raw="/"
+    else
+      raw="/$(IFS=/; printf '%s' "${parts[*]}")"
+    fi
+  fi
+  [ "$raw" != "/" ] && raw="${raw%/}"
+  printf '%s' "$raw"
+}
+
+refuse() {
+  local reason="$1"
+  echo "$name: refused by walkguard — $reason" >&2
+  echo "  Use 'transcript-index search \"<query>\"' for historical transcripts, narrow to a single project folder, or set WALKGUARD_ALLOW=1 to override." >&2
+  exit 2
+}
+
+is_recursive=0
+follows_symlinks=0
+has_explicit_pattern=0
+shallow_find=0
+declare -a target_paths=()
+
+case "$name" in
+  find|bfs)
+    is_recursive=1
+    in_expr=0
+    prev_opt=""
+    for arg in "$@"; do
+      if [ -n "$prev_opt" ]; then
+        if [ "$prev_opt" = "-maxdepth" ]; then
+          case "$arg" in
+            0|1) shallow_find=1 ;;
+          esac
+        fi
+        prev_opt=""
+        continue
+      fi
+      if [ "$in_expr" -eq 0 ]; then
+        case "$arg" in
+          -L) follows_symlinks=1 ;;
+          -H|-P|-E|-X|-d|-s|-x) ;;
+          -S|-f) prev_opt="$arg" ;;
+          -*|"("|"!"|",")
+            in_expr=1
+            [ "$arg" = "-maxdepth" ] && prev_opt="-maxdepth"
+            [ "$arg" = "-L" ] && follows_symlinks=1
+            ;;
+          *) target_paths+=("$arg") ;;
+        esac
+      else
+        case "$arg" in
+          -maxdepth) prev_opt="-maxdepth" ;;
+          -L) follows_symlinks=1 ;;
+        esac
+      fi
+    done
+    ;;
+
+  fd)
+    is_recursive=1
+    end_opts=0
+    expect_val=""
+    pos_idx=0
+    for arg in "$@"; do
+      if [ -n "$expect_val" ]; then
+        if [ "$expect_val" = "path" ]; then
+          target_paths+=("$arg")
+        fi
+        expect_val=""
+        continue
+      fi
+      if [ "$end_opts" -eq 0 ]; then
+        case "$arg" in
+          --) end_opts=1; continue ;;
+          -L|--follow) follows_symlinks=1; continue ;;
+          --search-path) expect_val="path"; continue ;;
+          --search-path=*) target_paths+=("${arg#--search-path=}"); continue ;;
+          -d|--max-depth|--min-depth|--exact-depth|-t|--type|-e|--extension|-E|--exclude|-c|--color|-j|--threads|-S|--size|--changed-within|--changed-before|--base-directory|-x|--exec|-X|--exec-batch|--format)
+            expect_val="opt"; continue ;;
+          -*)
+            case "$arg" in *L*) follows_symlinks=1 ;; esac
+            continue ;;
+        esac
+      fi
+      pos_idx=$((pos_idx + 1))
+      if [ "$pos_idx" -ge 2 ]; then
+        target_paths+=("$arg")
+      fi
+    done
+    ;;
+
+  rg|grep|ugrep|ag)
+    if [ "$name" != "grep" ]; then
+      is_recursive=1
+    fi
+    end_opts=0
+    expect_val=0
+    pos_idx=0
+    for arg in "$@"; do
+      if [ "$expect_val" -eq 1 ]; then
+        expect_val=0
+        continue
+      fi
+      if [ "$end_opts" -eq 0 ]; then
+        case "$arg" in
+          --) end_opts=1; continue ;;
+          --recursive) is_recursive=1; continue ;;
+          --dereference-recursive) is_recursive=1; follows_symlinks=1; continue ;;
+          --follow) follows_symlinks=1; continue ;;
+          -e|--regexp|-f|--file)
+            has_explicit_pattern=1; expect_val=1; continue ;;
+          --regexp=*|--file=*)
+            has_explicit_pattern=1; continue ;;
+          -d|--directories)
+            expect_val=1; is_recursive=1; continue ;;
+          -drecurse|--directories=recurse)
+            is_recursive=1; continue ;;
+          -m|-A|-B|-C|-g|-t|-T|-j|-M|-D|--glob|--iglob|--type|--type-not|--max-count|--max-depth|--include|--exclude|--exclude-dir|--encoding|--color|--colors|--context|--after-context|--before-context|--sort|--sortr|--replace|--threads|--engine|--pre|--pre-glob|--label|--binary-files|-W|--width|--max-columns)
+            expect_val=1; continue ;;
+          --*)
+            continue ;;
+          -*)
+            # Short option cluster (e.g. -rn, -Rni, -L, -S)
+            case "$arg" in
+              *R*) is_recursive=1; follows_symlinks=1 ;;
+              *r*) is_recursive=1 ;;
+            esac
+            case "$arg" in
+              *L*) follows_symlinks=1 ;;
+            esac
+            if [ "$name" = "grep" ] || [ "$name" = "ugrep" ]; then
+              case "$arg" in *S*) follows_symlinks=1 ;; esac
+            fi
+            case "$arg" in
+              *e*)
+                has_explicit_pattern=1
+                # If 'e' is the last char in cluster (e.g. -re), next arg is pattern
+                case "$arg" in *e) expect_val=1 ;; esac
+                ;;
+              *f*)
+                has_explicit_pattern=1
+                case "$arg" in *f) expect_val=1 ;; esac
+                ;;
+            esac
+            continue ;;
+        esac
+      fi
+      pos_idx=$((pos_idx + 1))
+      if [ "$has_explicit_pattern" -eq 1 ] || [ "$pos_idx" -ge 2 ]; then
+        target_paths+=("$arg")
+      fi
+    done
+    ;;
+esac
+
+# Non-recursive grep on regular files passes straight through, except if explicitly aimed at Mobile Documents.
+if [ "$is_recursive" -eq 0 ]; then
+  for raw in ${target_paths[@]+"${target_paths[@]}"}; do
+    norm="$(normalize_path "$raw")"
+    case "$norm" in
+      *"Mobile Documents"*)
+        if [ -d "$norm" ]; then
+          refuse "reading iCloud Drive directory ($raw) can hydrate offloaded files."
+        fi
+        ;;
+    esac
+  done
+  exec_real "$@"
+fi
+
+# Recursive command with no explicit path searches PWD.
+if [ "${#target_paths[@]}" -eq 0 ]; then
+  target_paths=("$PWD")
+fi
+
+for raw in ${target_paths[@]+"${target_paths[@]}"}; do
+  norm="$(normalize_path "$raw")"
+
+  # 1. Broad roots that encompass iCloud Drive / Library / whole machine.
+  case "$norm" in
+    "/"|"/Users"|"$HOME_NORM"|"$HOME_NORM/Library")
+      if [ "$shallow_find" -eq 1 ] && [ "$follows_symlinks" -eq 0 ]; then
+        continue
+      fi
+      refuse "walking broad root '$raw' ($norm) pulls in iCloud Drive and other personal files."
+      ;;
+  esac
+
+  # 2. Direct iCloud Drive ("Mobile Documents") walks.
+  case "$norm" in
+    *"Mobile Documents"*)
+      refuse "walking iCloud Drive ('$raw') triggers background downloads of dataless files."
+      ;;
+  esac
+
+  # 3. Offloaded transcript symlink farms.
+  case "$norm" in
+    "$CLAUDE_PROJ"|"$CLAUDE_PROJ/"*|"$CODEX_ARCH"|"$CODEX_ARCH/"*|"$AGY_BRAIN"|"$AGY_BRAIN/"*)
+      if [ "$follows_symlinks" -eq 1 ]; then
+        refuse "following symlinks under '$raw' downloads gigabytes of offloaded iCloud transcripts."
+      fi
+      # Block recursive text grep/rg on the top-level transcript farm roots themselves.
+      if [ "$norm" = "$CLAUDE_PROJ" ] || [ "$norm" = "$CODEX_ARCH" ] || [ "$norm" = "$AGY_BRAIN" ]; then
+        case "$name" in
+          rg|grep|ugrep|ag)
+            refuse "searching offloaded transcript directory '$raw' misses evicted files or triggers iCloud downloads."
+            ;;
+        esac
+      fi
+      ;;
+  esac
+done
+
+exec_real "$@"

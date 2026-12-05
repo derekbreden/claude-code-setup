@@ -82,12 +82,19 @@ for proj_dir in "$REPO"/memory/projects/*; do
   echo "memory   -> ~/.claude/projects/$encoded/memory -> $proj_dir"
 done
 
-# 6) Global CLIs under ~/.local/bin/: git-why and jsonl2md.
+# 6) Global CLIs under ~/.local/bin/: git-why, jsonl2md, transcript-index, and walkguard.
 mkdir -p "$HOME/.local/bin"
-chmod +x "$REPO/jsonl2md/jsonl2md.py" 2>/dev/null || true
+chmod +x "$REPO/jsonl2md/jsonl2md.py" "$REPO/transcript-index/transcript_index.py" \
+  "$REPO/tools/walkguard/walkguard" 2>/dev/null || true
 ln -sfn "$REPO/jsonl2md/jsonl2md.py" "$HOME/.local/bin/jsonl2md"
+ln -sfn "$REPO/transcript-index/transcript_index.py" "$HOME/.local/bin/transcript-index"
 echo
 echo "cli      -> ~/.local/bin/jsonl2md"
+echo "cli      -> ~/.local/bin/transcript-index"
+for tool in rg grep find fd bfs ugrep ag; do
+  ln -sfn "$REPO/tools/walkguard/walkguard" "$HOME/.local/bin/$tool"
+done
+echo "guard    -> ~/.local/bin/{rg,grep,find,fd,bfs,ugrep,ag} -> tools/walkguard/walkguard"
 
 CARGO_BIN="$(command -v cargo || true)"
 [ -n "$CARGO_BIN" ] || [ ! -x /opt/homebrew/opt/rustup/bin/cargo ] || CARGO_BIN=/opt/homebrew/opt/rustup/bin/cargo

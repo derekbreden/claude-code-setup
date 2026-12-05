@@ -2,6 +2,8 @@
 # grep as Claude Code's own shell runs it on this Mac: the ugrep built into the claude binary,
 # which honours ignore files and skips .git and binary files, so a whole-tree `grep -r` does not
 # walk build outputs. Falls back to the system grep for the options ugrep reads differently.
+wg="$HOME/Developer/harness/tools/walkguard/walkguard"
+[[ -x "$wg" ]] && { "$wg" --check grep "$@" || exit $?; }
 for a in "$@"; do
   case "$a" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) exec /usr/bin/grep "$@" ;; esac
 done

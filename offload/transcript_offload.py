@@ -62,6 +62,49 @@ LOCK = Path.home() / ".config" / "transcript-offload" / "lock"
 MIN_BYTES = 64 * 1024
 SF_DATALESS = 0x40000000  # st_flags bit of a file whose data lives only in iCloud
 SESSION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+INDEX_DIR = Path(__file__).resolve().parent.parent / "transcript-index"
+
+
+def _load_indexer():
+    """Import sibling transcript_index.py lazily so indexing never breaks offload."""
+    if not (INDEX_DIR / "transcript_index.py").is_file():
+        return None
+    if str(INDEX_DIR) not in sys.path:
+        sys.path.insert(0, str(INDEX_DIR))
+    try:
+        import transcript_index
+        return transcript_index
+    except Exception as e:
+        print(f"  index warn: could not load transcript_index: {e}")
+        return None
+
+
+def index_before_offload(path, dst, runtime):
+    """Extract dialogue + metadata into local SQLite FTS5 before moving to iCloud."""
+    ti = _load_indexer()
+    if not ti:
+        return
+    try:
+        ti.index_single_file(str(path), runtime, raw_path_override=str(dst))
+    except Exception as e:
+        print(f"  index warn ({runtime}) {path}: {e}")
+
+
+def sync_local_index():
+    """Run a fast incremental local-only index sync (Codex SQLite, Antigravity, OpenCode, local Claude)."""
+    ti = _load_indexer()
+    if not ti:
+        return
+    try:
+        con = ti.open_db()
+        try:
+            ti.ingest_codex_sqlite(con)
+            ti.ingest_antigravity(con)
+            ti.ingest_opencode(con)
+        finally:
+            con.close()
+    except Exception as e:
+        print(f"  index sync warn: {e}")
 
 # Evicts each listed path that iCloud reports uploaded; the rest stay pending.
 EVICT_JS = r"""
@@ -131,10 +174,12 @@ def offloadable(path, project):
             and path.stat().st_size >= MIN_BYTES)
 
 
-def offload(path, dst):
-    """Move a file to dst in iCloud Drive and leave a symlink to it; never overwrite."""
+def offload(path, dst, runtime=None):
+    """Index if applicable, then move a file to dst in iCloud Drive and leave a symlink; never overwrite."""
     if dst.exists() or dst.is_symlink():
         dst = dst.with_name(f"{dst.stem}.{time.strftime('%Y%m%d-%H%M%S')}{dst.suffix}")
+    if runtime:
+        index_before_offload(path, dst, runtime)
     dst.parent.mkdir(parents=True, exist_ok=True)
     os.rename(path, dst)
     os.symlink(dst, path)
@@ -183,7 +228,7 @@ def codex(args, cutoff, stamp):
             continue
         if args.apply:
             try:
-                offload(path, CODEX_MIRROR / path.name)
+                offload(path, CODEX_MIRROR / path.name, runtime="codex")
             except OSError as e:
                 print(f"  failed  {path}: {e}")
                 failed += 1
@@ -277,7 +322,7 @@ def antigravity(args, cutoff, stamp):
             size = f.stat().st_size
             if args.apply:
                 try:
-                    offload(f, ANTIGRAVITY_MIRROR / f.relative_to(brain))
+                    offload(f, ANTIGRAVITY_MIRROR / f.relative_to(brain), runtime="antigravity")
                 except OSError as e:
                     print(f"  failed  {f}: {e}")
                     failed += 1
@@ -294,6 +339,8 @@ def resident(cutoff):
     """iCloud copies still held on this disk that have gone the idle time unwritten."""
     for dirpath, _, names in os.walk(ICLOUD):
         for name in names:
+            if name == ".DS_Store":
+                continue
             p = Path(dirpath) / name
             st = p.lstat()
             if st.st_blocks and not st.st_flags & SF_DATALESS and st.st_mtime < cutoff:
@@ -368,7 +415,7 @@ def main():
                 done = []
                 for f, n in zip(todo, sizes):
                     try:
-                        offload(f, MIRROR / project.name / f.relative_to(project))
+                        offload(f, MIRROR / project.name / f.relative_to(project), runtime="claude")
                         done.append(n)
                     except OSError as e:
                         print(f"  failed  {f}: {e}")
@@ -382,6 +429,8 @@ def main():
 
     failed += codex(args, cutoff, stamp)
     failed += antigravity(args, cutoff, stamp)
+    if args.apply:
+        sync_local_index()
     held = dict(resident(cutoff)) if ICLOUD.is_dir() else {}
     evicted = evicted_bytes = pending = 0
     if args.apply and held:

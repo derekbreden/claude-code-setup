@@ -172,6 +172,81 @@ def codex_cli():
     return shutil.which("codex")
 
 
+SF_DATALESS = 0x40000000  # st_flags bit on macOS for an evicted iCloud placeholder
+
+
+def is_dataless(path):
+    """True when path (or its symlink target) is an evicted iCloud Drive placeholder."""
+    if not path:
+        return False
+    try:
+        real = os.path.realpath(path)
+        st = os.lstat(real)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_flags", 0) & SF_DATALESS)
+
+
+def _evict_icloud(path):
+    """Best-effort re-eviction of a hydrated iCloud file after an explicit --allow-icloud read."""
+    try:
+        real = os.path.realpath(path)
+        subprocess.run(["brctl", "evict", real], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _read_text_safe(path, *, allow_icloud=False, auto_evict=True):
+    """Read a text transcript without silently hydrating a dataless iCloud copy."""
+    if not path or not os.path.exists(path):
+        raise TranscriptError(f"missing transcript: {path}")
+    was_dataless = is_dataless(path)
+    if was_dataless and not allow_icloud:
+        raise TranscriptError(
+            f"transcript is offloaded in iCloud (dataless): {path}\n"
+            "Search or view it locally via 'transcript-index search' / 'transcript-index show', "
+            "or re-run with --allow-icloud to hydrate this one file and re-evict it afterwards."
+        )
+    try:
+        with open(path, "r", errors="replace") as fh:
+            return fh.read()
+    finally:
+        if was_dataless and auto_evict:
+            _evict_icloud(path)
+
+
+def _iter_rollout_lines(path, *, allow_icloud=False, auto_evict=True):
+    """Yield decoded lines from a .jsonl or .jsonl.zst rollout, guarding dataless iCloud files."""
+    if not path or not os.path.exists(path):
+        return
+    was_dataless = is_dataless(path)
+    if was_dataless and not allow_icloud:
+        raise TranscriptError(
+            f"rollout is offloaded in iCloud (dataless): {path}\n"
+            "Pass --allow-icloud to hydrate and re-evict it, or use local SQLite history."
+        )
+    try:
+        if path.endswith(".zst"):
+            zstd = shutil.which("zstd") or "/opt/homebrew/bin/zstd"
+            if not os.path.exists(zstd):
+                raise TranscriptError(f"zstd not installed; cannot read {path}")
+            proc = subprocess.Popen([zstd, "-dc", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                assert proc.stdout is not None
+                for raw in proc.stdout:
+                    yield raw.decode("utf-8", "replace")
+            finally:
+                proc.stdout.close() if proc.stdout else None
+                proc.wait()
+        else:
+            with open(path, "r", errors="replace") as fh:
+                for line in fh:
+                    yield line
+    finally:
+        if was_dataless and auto_evict:
+            _evict_icloud(path)
+
+
 def iter_records(text):
     decoder = json.JSONDecoder()
     i, n = 0, len(text)
@@ -236,14 +311,34 @@ def user_speech(obj, text):
     return ATTACH_MARK_RE.sub("", text).strip()
 
 
+def _queue_operation_text(obj):
+    """Extract typed user speech from a Claude Code queue-operation enqueue record."""
+    if obj.get("type") != "queue-operation" or obj.get("operation") != "enqueue":
+        return ""
+    content = obj.get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = "\n\n".join(
+            p.get("text", "") for p in content
+            if isinstance(p, dict) and p.get("type") == "text"
+        )
+    else:
+        return ""
+    return user_speech({}, text.strip())
+
+
 def extract_message(obj):
+    if obj.get("type") == "queue-operation":
+        text = _queue_operation_text(obj)
+        return ("user", text) if text else ("queue-operation", "")
     msg = obj.get("message") or {}
     role = msg.get("role") or obj.get("type")
     content = msg.get("content")
     if isinstance(content, str):
         text = content
     elif isinstance(content, list):
-        text = "\n\n".join(p.get("text", "") for p in content if p.get("type") == "text")
+        text = "\n\n".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
     else:
         text = ""
     text = text.strip()
@@ -262,8 +357,25 @@ def extract_message(obj):
 
 
 def turns_of(records):
-    return [(r, t) for r, t in (extract_message(o) for o in records)
-            if r in ("user", "assistant") and t]
+    turns = []
+    pending_qop_norm = None
+    for obj in records:
+        is_qop = obj.get("type") == "queue-operation"
+        role, text = extract_message(obj)
+        if role not in ("user", "assistant") or not text:
+            continue
+        if is_qop:
+            norm = _norm(text)
+            turns.append(("user", text))
+            pending_qop_norm = norm
+            continue
+        if role == "user" and pending_qop_norm is not None:
+            if _norm(text) == pending_qop_norm:
+                pending_qop_norm = None
+                continue
+        pending_qop_norm = None
+        turns.append((role, text))
+    return turns
 
 
 def agent_runs(turns):
@@ -349,8 +461,36 @@ def list_codex_sessions(target_cwd):
     return [dict(row) for row in rows]
 
 
+def _codex_session_by_id(positional):
+    """Find any Codex thread (including archived ones) by exact id or unique prefix."""
+    if not positional or not os.path.exists(CODEX_STATE_DB):
+        return None
+    with _sqlite_readonly(CODEX_STATE_DB) as db:
+        rows = db.execute(
+            """
+            SELECT id, COALESCE(NULLIF(name, ''), NULLIF(title, ''), id) AS title,
+                   recency_at_ms, history_mode, rollout_path, archived
+              FROM threads
+             WHERE id = ? OR id LIKE ?
+             ORDER BY recency_at_ms DESC, id DESC
+            """,
+            (positional, positional + "%"),
+        ).fetchall()
+    exact = [dict(r) for r in rows if r["id"] == positional]
+    if len(exact) == 1:
+        return exact[0]
+    if len(rows) == 1:
+        return dict(rows[0])
+    if len(rows) > 1:
+        sys.stderr.write(f"Codex thread-id prefix {positional!r} matches {len(rows)} tasks (including archived):\n")
+        for r in rows[:10]:
+            sys.stderr.write(f"  {r['id']}  {r['title']}\n")
+        sys.exit(1)
+    return None
+
+
 def resolve_codex_target(positional, cwd):
-    """Resolve one exact task title, or an exact/unique thread-id prefix."""
+    """Resolve one exact task title, or an exact/unique thread-id prefix (active or archived)."""
     sessions = list_codex_sessions(cwd)
     by_title = [s for s in sessions if s["title"] == positional]
     if len(by_title) == 1:
@@ -371,6 +511,10 @@ def resolve_codex_target(positional, cwd):
         for s in by_id:
             sys.stderr.write(f"  {s['id']}  {s['title']}\n")
         sys.exit(1)
+    if UUID_RE.match(positional or ""):
+        archived_hit = _codex_session_by_id(positional)
+        if archived_hit:
+            return archived_hit
     sys.stderr.write(f"No user-titled Codex task {positional!r} in {os.path.realpath(cwd)}.\n")
     sys.stderr.write("Run 'jsonl2md.py list-codex-sessions' to see exact titles.\n")
     sys.exit(1)
@@ -395,6 +539,30 @@ CODEX_NOISE_PREFIXES = (
     "<user_instructions>",
 ) + RELAY_PREFIXES
 CODEX_FILE_MANIFEST = re.compile(r"\n?#+ Files mentioned by the user:\n.*\Z", re.S)
+CODEX_MY_REQUEST_RE = re.compile(r"\n+##\s+My request(?:\s+for\s+Codex)?:\s*\n", re.S)
+CODEX_ATTACHED_NAME_RE = re.compile(r"^##\s+(.+?):\s+(?:/|~)", re.M)
+
+
+def _clean_codex_user_text(text):
+    """Strip Codex harness prefixes and file manifests while preserving the user's request."""
+    text = (text or "").strip()
+    if not text or text.startswith(CODEX_NOISE_PREFIXES):
+        return ""
+    if "Files mentioned by the user:" in text:
+        req = CODEX_MY_REQUEST_RE.search(text)
+        if req:
+            header = text[:req.start()]
+            body = text[req.end():].strip()
+            names = [m.group(1).strip() for m in CODEX_ATTACHED_NAME_RE.finditer(header)]
+            if names and body:
+                return f"[Attached: {', '.join(names)}]\n\n{body}"
+            if body:
+                return body
+            if names:
+                return f"[Attached: {', '.join(names)}]"
+            return ""
+        text = CODEX_FILE_MANIFEST.sub("", text).strip()
+    return text
 
 
 def _codex_text(payload, keys=("text",)):
@@ -408,18 +576,28 @@ def _codex_text(payload, keys=("text",)):
     return "\n\n".join(out).strip()
 
 
-def codex_rollout_files(thread_id, newest_path=None):
-    """Every rollout file for one thread, oldest first.
+def codex_rollout_files(thread_id, newest_path=None, *, allow_icloud=False):
+    """Every local (or --allow-icloud) rollout file for one thread, oldest first.
 
     A resumed task writes a NEW rollout file and `threads.rollout_path` names
     only the latest, so reading that alone loses everything before the resume --
-    including, typically, the opening request. The thread id is in each filename,
-    which is what joins the set back together.
+    including, typically, the opening request. Dataless iCloud rollouts are
+    skipped unless allow_icloud=True so codex_dialogue() falls back cleanly to
+    local thread_history_1.sqlite without triggering gigabyte downloads.
     """
-    paths = sorted(glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*",
-                                          f"rollout-*{thread_id}*.jsonl")))
+    candidates = []
+    for pattern in (
+        os.path.join(CODEX_HOME, "sessions", "*", "*", "*", f"rollout-*{thread_id}*.jsonl"),
+        os.path.join(CODEX_HOME, "sessions", "*", "*", "*", f"rollout-*{thread_id}*.jsonl.zst"),
+        os.path.join(CODEX_HOME, "archived_sessions", f"rollout-*{thread_id}*.jsonl"),
+        os.path.join(CODEX_HOME, "archived_sessions", f"rollout-*{thread_id}*.jsonl.zst"),
+    ):
+        candidates.extend(glob.glob(pattern))
+    paths = sorted(set(candidates))
     if newest_path and newest_path not in paths and os.path.exists(newest_path):
         paths.append(newest_path)
+    if not allow_icloud:
+        paths = [p for p in paths if not is_dataless(p)]
     return paths
 
 
@@ -443,7 +621,7 @@ def _seam_key(role, text):
     return (role, key) if len(key) >= 24 else None
 
 
-def codex_thread_dialogue(thread_id, newest_path=None):
+def codex_thread_dialogue(thread_id, newest_path=None, *, allow_icloud=False):
     """Turns across every rollout file for a thread, spliced at the seams.
 
     A resume replays the message it resumed from, so the same turn ends one file
@@ -451,8 +629,8 @@ def codex_thread_dialogue(thread_id, newest_path=None):
     matched on normalized text rather than equality.
     """
     turns = []
-    for path in codex_rollout_files(thread_id, newest_path):
-        chunk = codex_rollout_dialogue(path)
+    for path in codex_rollout_files(thread_id, newest_path, allow_icloud=allow_icloud):
+        chunk = codex_rollout_dialogue(path, allow_icloud=allow_icloud)
         if turns and chunk:
             tail = {k for k in (_seam_key(r, t) for r, t in turns[-SEAM_WINDOW:]) if k}
             while chunk and _seam_key(*chunk[0]) in tail:
@@ -461,58 +639,42 @@ def codex_thread_dialogue(thread_id, newest_path=None):
     return turns
 
 
-def codex_rollout_dialogue(rollout_path):
-    """Every visible human/agent turn from a Codex rollout JSONL, in order.
-
-    Dropped, for the same reason the Claude renderer drops them: `developer`
-    context, reasoning, tool calls and their output, the `agent_message` traffic
-    between an orchestrator and its own subagents (encrypted, and not this
-    conversation), peer `<codex_delegation>` envelopes, the harness's
-    `<environment_context>` block, and the attachment manifest it appends under
-    the user's name.
-    """
+def codex_rollout_dialogue(rollout_path, *, allow_icloud=False):
+    """Every visible human/agent turn from a Codex rollout JSONL (.jsonl or .jsonl.zst)."""
     turns = []
-    with open(rollout_path, "r", errors="replace") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if obj.get("type") != "response_item":
-                continue
-            payload = obj.get("payload") or {}
-            if payload.get("type") != "message":
-                continue        # agent_message == subagent traffic, not dialogue
-            role = payload.get("role")
-            if role == "user":
-                text = _codex_text(payload)
-                if text.startswith(CODEX_NOISE_PREFIXES):
-                    continue
-                text = CODEX_FILE_MANIFEST.sub("", text).strip()
-            elif role == "assistant":
-                text = _codex_text(payload)
-            else:
-                continue        # developer/system context
-            if text:
-                turns.append((role, text))
+    for line in _iter_rollout_lines(rollout_path, allow_icloud=allow_icloud):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if obj.get("type") != "response_item":
+            continue
+        payload = obj.get("payload") or {}
+        if payload.get("type") != "message":
+            continue        # agent_message == subagent traffic, not dialogue
+        role = payload.get("role")
+        if role == "user":
+            text = _clean_codex_user_text(_codex_text(payload))
+        elif role == "assistant":
+            text = _codex_text(payload)
+        else:
+            continue        # developer/system context
+        if text:
+            turns.append((role, text))
     return turns
 
 
-def codex_dialogue(thread_id, rollout_path=None):
+def codex_dialogue(thread_id, rollout_path=None, *, allow_icloud=False):
     """Every visible human/agent text item, in rollout order.
 
-    Reads the rollout JSONL when there is one, since the sqlite projection below
-    can be many turns behind on a thread that is still working.
-
-    `codex_delegation` is the receiving shape for peer-task traffic. It is a
-    normalized `userMessage` because it enters the model as input, but it is not
-    something Derek said in the task and does not appear in a clean two-speaker
-    transcript.
+    Reads local rollout JSONLs when present, falling back to local
+    thread_history_1.sqlite for archived/offloaded threads without triggering
+    iCloud downloads (unless allow_icloud=True).
     """
-    turns = codex_thread_dialogue(thread_id, rollout_path)
+    turns = codex_thread_dialogue(thread_id, rollout_path, allow_icloud=allow_icloud)
     if turns:
         return turns
     with _sqlite_readonly(CODEX_HISTORY_DB) as db:
@@ -530,13 +692,12 @@ def codex_dialogue(thread_id, rollout_path=None):
     for row in rows:
         item = json.loads(row["item_json"])
         if item.get("type") == "userMessage":
-            text = "\n\n".join(
+            raw_text = "\n\n".join(
                 part.get("text", "")
                 for part in item.get("content", [])
                 if part.get("type") == "text"
             ).strip()
-            if text.startswith(CODEX_NOISE_PREFIXES):
-                continue
+            text = _clean_codex_user_text(raw_text)
             role = "user"
         elif item.get("type") == "agentMessage":
             text = (item.get("text") or "").strip()
@@ -618,13 +779,45 @@ def _antigravity_status(status, not_fully_idle):
     return "idle"
 
 
-def _antigravity_transcript_path(conv_id):
+def _antigravity_transcript_path(conv_id, *, allow_dataless=True):
     logs = os.path.join(_antigravity_app_dir(), "brain", conv_id, ".system_generated", "logs")
     for name in ("transcript_full.jsonl", "transcript.jsonl"):
         path = os.path.join(logs, name)
         if os.path.exists(path):
+            if not allow_dataless and is_dataless(path):
+                continue
             return path
     return None
+
+
+def antigravity_fts_dialogue(conv_id):
+    """Read indexed user/agent text from local Antigravity conversations_fts (zero iCloud I/O)."""
+    db_path = _antigravity_db()
+    if not os.path.exists(db_path):
+        return []
+    try:
+        with _sqlite_readonly(db_path) as db:
+            rows = db.execute(
+                """
+                SELECT chunk_index, user_body, agent_body
+                  FROM conversations_fts
+                 WHERE conversation_id = ?
+                   AND chunk_index >= 0
+                 ORDER BY chunk_index ASC
+                """,
+                (conv_id,),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    turns = []
+    for row in rows:
+        u = (row["user_body"] or "").strip()
+        a = (row["agent_body"] or "").strip()
+        if u:
+            turns.append(("user", u))
+        if a:
+            turns.append(("assistant", a))
+    return turns
 
 
 def list_antigravity_sessions(target_cwd, *, all_projects=False):
@@ -715,9 +908,10 @@ def resolve_antigravity_target(positional, cwd, *, all_projects=False):
         for s in by_id:
             sys.stderr.write(f"  {s['id']}  {s['title']}\n")
         sys.exit(1)
-    if UUID_RE.match(positional or "") and _antigravity_transcript_path(positional):
+    if UUID_RE.match(positional or ""):
         _, title = _antigravity_root(positional)
-        return {"id": positional, "title": title or positional}
+        if title or _antigravity_transcript_path(positional):
+            return {"id": positional, "title": title or positional}
     sys.stderr.write(
         f"No Antigravity conversation {positional!r} in {os.path.realpath(cwd)}.\n"
         "Run 'jsonl2md.py list-antigravity-sessions' to see exact titles.\n"
@@ -737,36 +931,52 @@ def antigravity_user_speech(content):
     return text
 
 
-def antigravity_dialogue(conv_id, path=None):
-    """Every visible human/agent turn from an Antigravity transcript, in order."""
+def antigravity_dialogue(conv_id, path=None, *, allow_icloud=False):
+    """Every visible human/agent turn from an Antigravity transcript, in order.
+
+    When the raw JSONL is offloaded (dataless) or absent and allow_icloud is False,
+    falls back automatically to local conversations_fts in conversation_summaries.db
+    with zero iCloud downloads.
+    """
     path = path or _antigravity_transcript_path(conv_id)
-    if not path or not os.path.exists(path):
+    if not path or not os.path.exists(path) or (is_dataless(path) and not allow_icloud):
+        fts_turns = antigravity_fts_dialogue(conv_id)
+        if fts_turns:
+            if path and is_dataless(path):
+                sys.stderr.write(
+                    f"[antigravity] {conv_id}: raw JSONL is offloaded in iCloud; "
+                    "served from local conversations_fts (pass --allow-icloud for full turn order).\n"
+                )
+            return fts_turns
+        if path and is_dataless(path):
+            # Trigger the consistent TranscriptError message.
+            _read_text_safe(path, allow_icloud=False)
         return []
+    raw_text = _read_text_safe(path, allow_icloud=allow_icloud)
     turns = []
-    with open(path, "r", errors="replace") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            kind = rec.get("type")
-            if kind == "USER_INPUT":
-                text = antigravity_user_speech(rec.get("content") or "")
-                if text:
-                    turns.append(("user", text))
-            elif kind == "PLANNER_RESPONSE":
-                text = (rec.get("content") or "").strip()
-                if text:
-                    turns.append(("assistant", text))
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        kind = rec.get("type")
+        if kind == "USER_INPUT":
+            text = antigravity_user_speech(rec.get("content") or "")
+            if text:
+                turns.append(("user", text))
+        elif kind == "PLANNER_RESPONSE":
+            text = (rec.get("content") or "").strip()
+            if text:
+                turns.append(("assistant", text))
     return turns
 
 
 def antigravity_prompts(session):
-    """Every human turn in one Antigravity conversation, oldest first."""
-    path = _antigravity_transcript_path(session["id"])
+    """Every human turn in one Antigravity conversation, oldest first (local only)."""
+    path = _antigravity_transcript_path(session["id"], allow_dataless=False)
     if not path:
         return []
     out = []
@@ -817,8 +1027,13 @@ def cmd_export_antigravity_session(args):
         sys.exit(2)
     if not args.tail:
         os.makedirs(args.out, exist_ok=True)
+    allow_icloud = getattr(args, "allow_icloud", False)
     for conv in targets:
-        turns = antigravity_dialogue(conv["id"])
+        try:
+            turns = antigravity_dialogue(conv["id"], allow_icloud=allow_icloud)
+        except TranscriptError as exc:
+            print(exc, file=sys.stderr)
+            continue
         if not turns:
             print(
                 f"No user/assistant dialogue for {conv['title']!r} ({conv['id']}).",
@@ -1306,8 +1521,13 @@ def cmd_export_codex_session(args):
         sys.exit(2)
     if not args.tail:
         os.makedirs(args.out, exist_ok=True)
+    allow_icloud = getattr(args, "allow_icloud", False)
     for task in targets:
-        turns = codex_dialogue(task["id"], task.get("rollout_path"))
+        try:
+            turns = codex_dialogue(task["id"], task.get("rollout_path"), allow_icloud=allow_icloud)
+        except TranscriptError as exc:
+            print(exc, file=sys.stderr)
+            continue
         if not turns:
             print(
                 f"No projected user/assistant dialogue for {task['title']!r} "
@@ -2049,17 +2269,35 @@ def session_for(cli_id, cwd):
     return {"cliSessionId": cli_id, "cwd": cwd, "title": cli_id}
 
 
-def records_of(session):
+def records_of(session, *, allow_icloud=False):
     """Every read verb wants the same thing from a session -- its records --
     and only this function knows whether that means opening a file or asking
     the API for one."""
     cli_id = session.get("cliSessionId")
     if is_cloud(cli_id):
         return cloud_records(cli_id, session.get("cloudLastEventAt"))
-    path = jsonl_path_for(cli_id, session["cwd"])
-    if not os.path.exists(path):
-        raise TranscriptError(f"missing transcript: {path}")
-    return list(iter_records_safe(open(path, errors="replace").read()))
+    path = session.get("jsonlPath") or jsonl_path_for(cli_id, session["cwd"])
+    text = _read_text_safe(path, allow_icloud=allow_icloud)
+    return list(iter_records_safe(text))
+
+
+def _claude_session_by_id(cli_id, cwd):
+    """Look up any Claude session (active or archived) by exact cliSessionId."""
+    for p in glob.glob(f"{META_ROOT}/*/*/local_*.json"):
+        try:
+            m = json.load(open(p))
+        except Exception:
+            continue
+        if m.get("cliSessionId") == cli_id:
+            if not m.get("title"):
+                m["title"] = cli_id
+            return m
+    direct = jsonl_path_for(cli_id, cwd)
+    if os.path.exists(direct):
+        return {"cliSessionId": cli_id, "cwd": cwd, "title": cli_id, "jsonlPath": direct}
+    for hit in glob.glob(os.path.join(JSONL_ROOT, "*", f"{cli_id}.jsonl")):
+        return {"cliSessionId": cli_id, "cwd": cwd, "title": cli_id, "jsonlPath": hit}
+    return None
 
 
 def list_sessions(target_cwd):
@@ -2228,18 +2466,43 @@ def session_prompts(session):
         path = _cloud_cache(f"{session['cliSessionId']}.json")
     else:
         path = jsonl_path_for(session["cliSessionId"], session["cwd"])
+        if is_dataless(path):
+            return []
         try:
             text = open(path, errors="replace").read()
         except OSError:
             return []
         located = iter_located(text)
     out = []
+    pending_qop_norm = None
     for obj, line in located:
-        if obj.get("type") != "user":
+        otype = obj.get("type")
+        if otype == "queue-operation":
+            said = _queue_operation_text(obj)
+            if not said:
+                continue
+            pending_qop_norm = _norm(said)
+            out.append({
+                "when": obj.get("timestamp"),
+                "session": session.get("title"),
+                "runtime": "claude",
+                "path": path,
+                "line": line,
+                "uuid": obj.get("uuid") or f"qop-{line}",
+                "text": said,
+            })
+            continue
+        if otype != "user":
+            if otype == "assistant":
+                pending_qop_norm = None
             continue
         role, said = extract_message(obj)
         if role != "user" or not said:
             continue
+        if pending_qop_norm is not None and _norm(said) == pending_qop_norm:
+            pending_qop_norm = None
+            continue
+        pending_qop_norm = None
         out.append({
             "when": obj.get("timestamp"),
             "session": session.get("title"),
@@ -2623,6 +2886,10 @@ def cmd_export_session(args):
                 for s in targets:
                     print(f"  {s.get('cliSessionId')}  {s['title']}", file=sys.stderr)
                 sys.exit(1)
+        if not targets and UUID_RE.match(args.title):
+            archived_hit = _claude_session_by_id(args.title, args.cwd)
+            if archived_hit:
+                targets = [archived_hit]
         if not targets:
             print(f"No session titled {args.title!r} (or with that cliSessionId) in {args.cwd}", file=sys.stderr)
             sys.exit(1)
@@ -2630,13 +2897,14 @@ def cmd_export_session(args):
         print("export-session: provide a title or --all", file=sys.stderr)
         sys.exit(2)
     os.makedirs(args.out, exist_ok=True)
+    allow_icloud = getattr(args, "allow_icloud", False)
     for s in targets:
         cli_id = s.get("cliSessionId")
         if not cli_id:
             print(f"missing cliSessionId in metadata: {s.get('title')!r}", file=sys.stderr)
             continue
         try:
-            records = records_of(s)
+            records = records_of(s, allow_icloud=allow_icloud)
         except TranscriptError as exc:
             print(exc, file=sys.stderr)
             continue
@@ -2677,14 +2945,21 @@ def cmd_export_chat(args):
 
 
 def cmd_render(args):
-    text = open(args.path).read() if args.path else sys.stdin.read()
+    if args.path:
+        try:
+            text = _read_text_safe(args.path, allow_icloud=getattr(args, "allow_icloud", False))
+        except TranscriptError as exc:
+            sys.stderr.write(f"{exc}\n")
+            return 1
+    else:
+        text = sys.stdin.read()
     sys.stdout.write(render_md(iter_records(text), args.compact))
 
 
 def cmd_delta(args):
     cli_id, label = resolve_target(args.title, args.cwd)
     try:
-        records = records_of(session_for(cli_id, args.cwd))
+        records = records_of(session_for(cli_id, args.cwd), allow_icloud=getattr(args, "allow_icloud", False))
     except TranscriptError as exc:
         sys.stderr.write(f"{exc}\n")
         sys.exit(1)
@@ -2769,6 +3044,9 @@ def cmd_watch(args):
     jsonl = jsonl_path_for(cli_id, args.cwd)
     if not os.path.exists(jsonl):
         sys.stderr.write(f"missing transcript: {jsonl}\n")
+        sys.exit(1)
+    if is_dataless(jsonl):
+        sys.stderr.write(f"transcript is offloaded in iCloud (dataless): {jsonl}\n")
         sys.exit(1)
 
     cur = read_cursor(cli_id)
@@ -2879,6 +3157,8 @@ def _antigravity_model(aid):
         candidates += [os.path.join(logs, "transcript.jsonl"), os.path.join(logs, "transcript_full.jsonl")]
     raw = None
     for path in candidates:
+        if is_dataless(path):
+            continue
         try:
             with open(path, "rb") as f:
                 f.seek(0, os.SEEK_END)
@@ -2976,6 +3256,8 @@ def own_session_name(cwd=DEFAULT_CWD):
 def _transcript_model(sid):
     """The model on the last main-thread assistant line of a Claude Code transcript."""
     for path in glob.glob(os.path.join(JSONL_ROOT, "*", f"{sid}.jsonl")):
+        if is_dataless(path):
+            continue
         try:
             with open(path, "rb") as f:
                 f.seek(0, os.SEEK_END)
@@ -3643,10 +3925,85 @@ def cmd_selftest(args):
           pick_desktop_grant({f"acct:A|{CLOUD_CLIENT_ID}:O:https://api.anthropic.com:{CLOUD_SCOPE}":
                               {"token": "t", "expiresAt": 5000}}, 5000), None)
 
+    # Hardening regressions: Claude queue-operation, Codex attachment prompts,
+    # SF_DATALESS guard, and Antigravity conversations_fts fallback.
+    check("Claude queue-operation enqueue is speech",
+          turns_of([
+              {"type": "queue-operation", "operation": "enqueue", "content": "Ship it"},
+              {"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>x</task-notification>"},
+              {"type": "assistant", "message": {"role": "assistant", "content": "Done"}},
+          ]),
+          [("user", "Ship it"), ("assistant", "Done")])
+    check("Claude queue-operation deduplicates identical following user turn",
+          turns_of([
+              {"type": "queue-operation", "operation": "enqueue", "content": "Ship it"},
+              {"type": "user", "message": {"role": "user", "content": "Ship it"}},
+              {"type": "assistant", "message": {"role": "assistant", "content": "Done"}},
+          ]),
+          [("user", "Ship it"), ("assistant", "Done")])
+    check("Codex attachment prompt preserves My request",
+          _clean_codex_user_text(
+              "\n# Files mentioned by the user:\n\n## Shot.png: /tmp/Shot.png\n\n"
+              "Distinguish instructions.\n\n## My request:\nFix the bezel."
+          ),
+          "[Attached: Shot.png]\n\nFix the bezel.")
+    check("Codex trailing file manifest without My request strips cleanly",
+          _clean_codex_user_text("Keep this\n# Files mentioned by the user:\n## a.txt: /tmp/a.txt"),
+          "Keep this")
+
+    # Antigravity conversations_fts fallback when transcript JSONL is absent or dataless.
+    with tempfile.TemporaryDirectory(prefix="jsonl2md-fts-") as tmpdir:
+        agy_db = os.path.join(tmpdir, "conversation_summaries.db")
+        with contextlib.closing(sqlite3.connect(agy_db)) as db:
+            db.execute(
+                "CREATE TABLE conversations_fts "
+                "(conversation_id text, chunk_index integer, archived integer, user_body text, agent_body text)"
+            )
+            db.execute("INSERT INTO conversations_fts VALUES ('c-fts-1', -1, 1, '', '')")
+            db.execute("INSERT INTO conversations_fts VALUES ('c-fts-1', 0, 0, 'FTS user ask', 'FTS agent reply')")
+            db.commit()
+        with patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA_DIR": tmpdir}):
+            check("Antigravity falls back to local conversations_fts",
+                  antigravity_dialogue("c-fts-1"),
+                  [("user", "FTS user ask"), ("assistant", "FTS agent reply")])
+
+    # SF_DATALESS guard refuses dataless file unless allow_icloud=True.
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tf:
+        tf.write('{"type":"user","message":{"role":"user","content":"hi"}}\n')
+        tf_path = tf.name
+    try:
+        with patch(__name__ + ".is_dataless", return_value=True):
+            try:
+                _read_text_safe(tf_path, allow_icloud=False)
+                refused = False
+            except TranscriptError as exc:
+                refused = "dataless" in str(exc)
+            check("SF_DATALESS guard blocks silent iCloud read", refused, True)
+            with patch(__name__ + "._evict_icloud") as evict_mock:
+                got = _read_text_safe(tf_path, allow_icloud=True)
+                check("allow_icloud reads and re-evicts", ("hi" in got, evict_mock.call_count), (True, 1))
+    finally:
+        os.unlink(tf_path)
+
     for f in failed:
         sys.stderr.write("FAIL " + f + "\n")
     print(f"{len(cases) - len(failed)}/{len(cases)}")
     return 1 if failed else 0
+
+
+def cmd_search(args):
+    """Delegate cross-runtime historical search to transcript-index search."""
+    candidates = [
+        os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                     "transcript-index", "transcript_index.py"),
+        os.path.expanduser("~/.local/bin/transcript-index"),
+    ]
+    script = next((p for p in candidates if os.path.exists(p)), None)
+    if not script:
+        sys.stderr.write("transcript-index not found; run ~/Developer/harness/install.sh\n")
+        return 1
+    cmd = [sys.executable, script, "search"] + list(args.search_args)
+    return subprocess.run(cmd).returncode
 
 
 def main():
@@ -3657,8 +4014,16 @@ def main():
     )
     sub = ap.add_subparsers(
         dest="cmd",
-        metavar="{list-codex-sessions,export-codex-session,list-opencode-sessions,export-opencode-session,list-antigravity-sessions,export-antigravity-session,list-sessions,situation,board,recent-prompts,export-session,list-chats,export-chat,render,delta,watch,send,whoami,selftest}",
+        metavar="{search,list-codex-sessions,export-codex-session,list-opencode-sessions,export-opencode-session,list-antigravity-sessions,export-antigravity-session,list-sessions,situation,board,recent-prompts,export-session,list-chats,export-chat,render,delta,watch,send,whoami,selftest}",
     )
+
+    p_search = sub.add_parser(
+        "search",
+        help="search indexed historical transcripts across all runtimes (delegates to transcript-index search)",
+    )
+    p_search.add_argument("search_args", nargs=argparse.REMAINDER,
+                          help="arguments forwarded to 'transcript-index search'")
+    p_search.set_defaults(func=cmd_search)
 
     p_cls = sub.add_parser(
         "list-codex-sessions",
@@ -3692,6 +4057,8 @@ def main():
                             "keeping N lines at either end (default 6); your own turns are never cut")
     p_ces.add_argument("--out", default=".",
                        help="output directory (default: current dir)")
+    p_ces.add_argument("--allow-icloud", action="store_true",
+                       help="hydrate a dataless iCloud rollout if needed, then re-evict it")
     p_ces.set_defaults(func=cmd_export_codex_session)
 
     p_los = sub.add_parser(
@@ -3766,6 +4133,8 @@ def main():
                             "keeping N lines at either end (default 6); your own turns are never cut")
     p_eas.add_argument("--out", default=".",
                        help="output directory (default: current dir)")
+    p_eas.add_argument("--allow-icloud", action="store_true",
+                       help="hydrate a dataless iCloud transcript instead of falling back to conversations_fts, then re-evict")
     p_eas.set_defaults(func=cmd_export_antigravity_session)
 
     p_ls = sub.add_parser("list-sessions", help="list titled desktop + VSCode-extension Claude Code sessions")
@@ -3851,6 +4220,8 @@ def main():
                      help="output directory (default: current dir)")
     p_es.add_argument("--compact", nargs="?", type=int, const=6, default=0, metavar="N",
                      help="coalesce each run of consecutive assistant turns and cut its middle, keeping N lines at either end (default 6 when N is omitted); your own turns are never cut")
+    p_es.add_argument("--allow-icloud", action="store_true",
+                     help="hydrate a dataless iCloud transcript if offloaded, then re-evict it")
     p_es.set_defaults(func=cmd_export_session)
 
     p_lc = sub.add_parser("list-chats", help="list main Claude.ai chats from the desktop app sidebar")
@@ -3879,6 +4250,8 @@ def main():
                       help="path to a .jsonl file (omit to read from stdin)")
     p_ren.add_argument("--compact", nargs="?", type=int, const=6, default=0, metavar="N",
                       help="coalesce each run of consecutive assistant turns and cut its middle, keeping N lines at either end (default 6 when N is omitted); your own turns are never cut")
+    p_ren.add_argument("--allow-icloud", action="store_true",
+                      help="hydrate a dataless iCloud file if offloaded, then re-evict it")
     p_ren.set_defaults(func=cmd_render)
 
     p_delta = sub.add_parser(
@@ -3899,6 +4272,8 @@ def main():
                         help="confirm emitting a whole transcript when no cursor exists yet")
     p_delta.add_argument("--compact", nargs="?", type=int, const=6, default=0, metavar="N",
                         help="coalesce each run of consecutive assistant turns and cut its middle, keeping N lines at either end (default 6 when N is omitted); your own turns are never cut")
+    p_delta.add_argument("--allow-icloud", action="store_true",
+                        help="hydrate a dataless iCloud transcript if offloaded, then re-evict it")
     p_delta.set_defaults(func=cmd_delta)
 
     p_watch = sub.add_parser("watch", help="stream new user/assistant turns as the session grows")

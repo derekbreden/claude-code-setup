@@ -1,0 +1,2547 @@
+#!/usr/bin/env python3
+"""Unified local SQLite + FTS5 search index for Claude Code, Codex, Antigravity,
+OpenCode, Markdown archives, and web chat exports.
+
+Raw multi-gigabyte transcripts stay cold in iCloud Drive while clean spoken
+dialogue, session metadata, compact tool ledgers (commands/files touched),
+speaker provenance flags, and exact raw byte offsets live in one local SQLite
+database (~/.local/share/transcript-index/index.db) for sub-50 ms search with
+zero accidental iCloud downloads.
+
+Requires only the Python 3 standard library (plus `zstd` for .jsonl.zst and
+macOS `brctl` for explicit batched backfill or single-file drilldown).
+"""
+
+import argparse
+from datetime import datetime, timezone
+import glob
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+
+SF_DATALESS = 0x40000000
+DEFAULT_DB = Path(
+    os.environ.get(
+        "TRANSCRIPT_INDEX_DB",
+        os.path.expanduser("~/.local/share/transcript-index/index.db"),
+    )
+)
+ICLOUD_ROOT = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+AGENT_TRANSCRIPTS = ICLOUD_ROOT / "Agent transcripts"
+CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
+CLAUDE_APP_SESSIONS = (
+    Path.home() / "Library" / "Application Support" / "Claude" / "claude-code-sessions"
+)
+CODEX_HOME = Path.home() / ".codex"
+ANTIGRAVITY_DIR = Path(
+    os.environ.get("ANTIGRAVITY_APP_DATA_DIR", os.path.expanduser("~/.gemini/antigravity"))
+)
+OPENCODE_DB = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+LOCAL_MD_SAMPLES = Path.home() / "jsonl2md" / "samples"
+MAY_CHAT_DIRS = (
+    ICLOUD_ROOT / "Archive" / "Developer" / "may20chats",
+    ICLOUD_ROOT / "Archive" / "Developer" / "may24chats",
+)
+
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+SYSTEM_UPDATE_RE = re.compile(r"<system-update>.*?</system-update>", re.S)
+COMMAND_NAME_RE = re.compile(r"<command-name>\s*(.*?)\s*</command-name>", re.S)
+COMMAND_ARGS_RE = re.compile(r"<command-args>\s*(.*?)\s*</command-args>", re.S)
+ATTACH_MARK_RE = re.compile(r"^<!--\s*attach\s*-->[ \t]*\n?", re.M)
+BARE_COMMAND_RE = re.compile(r"^/[A-Za-z0-9][\w:-]*(?:[ \t]+\S.*)?$")
+AGY_USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+AGY_WRAPPER_RE = re.compile(
+    r"<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|EPHEMERAL_MESSAGE)>.*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|EPHEMERAL_MESSAGE)>",
+    re.S,
+)
+CODEX_MY_REQUEST_RE = re.compile(r"\n+##\s+My request(?:\s+for\s+Codex)?:\s*\n", re.S)
+CODEX_ATTACHED_NAME_RE = re.compile(r"^##\s+(.+?):\s+(?:/|~)", re.M)
+CODEX_FILE_MANIFEST_RE = re.compile(r"\n?#+ Files mentioned by the user:\n.*\Z", re.S)
+BASE64_DATA_URI_RE = re.compile(r"data:[^;\s\"']+;base64,[A-Za-z0-9+/=]{128,}")
+
+RELAY_PREFIXES = (
+    "Agent message from ",
+    "\U0001f4ec RELAYED MESSAGE",
+    "<cross-session-message",
+    "Another Claude session sent a message:",
+    "<codex_delegation>",
+)
+CLAUDE_DROP_PREFIXES = (
+    "<task-notification>",
+    "<local-command-stdout>",
+    "<local-command-caveat>",
+)
+CODEX_DROP_PREFIXES = (
+    "<environment_context>",
+    "<recommended_plugins>",
+    "<skill>",
+    "<user_instructions>",
+)
+
+SCHEMA_SQL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS sources (
+    source_key TEXT PRIMARY KEY,
+    runtime TEXT NOT NULL,
+    raw_path TEXT,
+    raw_mtime REAL,
+    raw_size INTEGER,
+    indexed_at REAL NOT NULL,
+    is_subagent INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_key TEXT PRIMARY KEY,
+    runtime TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    parent_id TEXT,
+    is_subagent INTEGER NOT NULL DEFAULT 0,
+    title TEXT,
+    project TEXT,
+    cwd TEXT,
+    git_branch TEXT,
+    model TEXT,
+    started_at TEXT,
+    ended_at TEXT,
+    archived INTEGER NOT NULL DEFAULT 0,
+    raw_path TEXT,
+    raw_size INTEGER,
+    turn_count INTEGER NOT NULL DEFAULT 0,
+    user_chars INTEGER NOT NULL DEFAULT 0,
+    assistant_chars INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    timestamp TEXT,
+    text TEXT NOT NULL,
+    raw_path TEXT,
+    byte_offset INTEGER,
+    byte_length INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_runtime ON sessions(runtime);
+CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project);
+CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at);
+CREATE INDEX IF NOT EXISTS idx_turns_session_seq ON turns(session_key, seq);
+CREATE INDEX IF NOT EXISTS idx_turns_role_origin ON turns(role, origin);
+CREATE INDEX IF NOT EXISTS idx_turns_timestamp ON turns(timestamp);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS turns_fts USING fts5(
+    text,
+    content='turns',
+    content_rowid='id',
+    tokenize='porter unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS turns_ai AFTER INSERT ON turns BEGIN
+    INSERT INTO turns_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS turns_ad AFTER DELETE ON turns BEGIN
+    INSERT INTO turns_fts(turns_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS turns_au AFTER UPDATE ON turns BEGIN
+    INSERT INTO turns_fts(turns_fts, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO turns_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
+    title,
+    project,
+    cwd,
+    content='sessions',
+    content_rowid='rowid',
+    tokenize='porter unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS sessions_ai AFTER INSERT ON sessions BEGIN
+    INSERT INTO sessions_fts(rowid, title, project, cwd)
+    VALUES (new.rowid, COALESCE(new.title, ''), COALESCE(new.project, ''), COALESCE(new.cwd, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS sessions_ad AFTER DELETE ON sessions BEGIN
+    INSERT INTO sessions_fts(sessions_fts, rowid, title, project, cwd)
+    VALUES ('delete', old.rowid, COALESCE(old.title, ''), COALESCE(old.project, ''), COALESCE(old.cwd, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS sessions_au AFTER UPDATE ON sessions BEGIN
+    INSERT INTO sessions_fts(sessions_fts, rowid, title, project, cwd)
+    VALUES ('delete', old.rowid, COALESCE(old.title, ''), COALESCE(old.project, ''), COALESCE(old.cwd, ''));
+    INSERT INTO sessions_fts(rowid, title, project, cwd)
+    VALUES (new.rowid, COALESCE(new.title, ''), COALESCE(new.project, ''), COALESCE(new.cwd, ''));
+END;
+"""
+
+
+# ---- Utility helpers --------------------------------------------------------
+
+
+def is_dataless(path):
+    """True if path (or its resolved symlink target) has macOS SF_DATALESS set."""
+    if not path:
+        return False
+    try:
+        real = os.path.realpath(path)
+        st = os.lstat(real)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_flags", 0) & SF_DATALESS)
+
+
+def safe_lstat(path):
+    """lstat the resolved target without hydrating it, or return None."""
+    try:
+        return os.lstat(os.path.realpath(path))
+    except OSError:
+        return None
+
+
+def free_disk_gib(mount="/System/Volumes/Data"):
+    try:
+        st = os.statvfs(mount if os.path.exists(mount) else "/")
+        return (st.f_bavail * st.f_frsize) / (1024 ** 3)
+    except OSError:
+        return 999.0
+
+
+def _norm(text):
+    return " ".join((text or "").replace("\\", "").split())
+
+
+def _iso_from_epoch(val):
+    if val is None or val == "":
+        return None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        if re.match(r"^\d{4}-\d{2}-\d{2}", s):
+            return s.replace(" ", "T", 1)
+        try:
+            val = float(s)
+        except ValueError:
+            return s
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return None
+    if v > 1e12:
+        v /= 1000.0
+    if v <= 0:
+        return None
+    return datetime.fromtimestamp(v, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _project_from_cwd(cwd):
+    if not cwd:
+        return ""
+    s = str(cwd).rstrip("/")
+    if not s:
+        return ""
+    return os.path.basename(s) or s
+
+
+def _project_from_claude_dir(dirname):
+    """Best-effort project name from Claude's encoded project directory name."""
+    if not dirname:
+        return ""
+    m = re.search(r"-Developer-(.+)$", dirname)
+    if m:
+        return m.group(1)
+    m = re.search(r"-derekbredensteiner-(.+)$", dirname)
+    if m:
+        return m.group(1)
+    return dirname.lstrip("-")
+
+
+def _strip_b64(text):
+    if not text or "base64," not in text:
+        return text
+    return BASE64_DATA_URI_RE.sub("[base64-media]", text)
+
+
+def _trunc(text, limit=240):
+    text = " ".join((text or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+def open_db(db_path=DEFAULT_DB):
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(db_path), timeout=30.0)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode = WAL")
+    con.execute("PRAGMA synchronous = NORMAL")
+    con.execute("PRAGMA busy_timeout = 30000")
+    con.execute("PRAGMA foreign_keys = ON")
+    con.executescript(SCHEMA_SQL)
+    return con
+
+
+def _source_current(con, source_key, raw_mtime, raw_size):
+    row = con.execute(
+        "SELECT raw_mtime, raw_size FROM sources WHERE source_key = ?",
+        (source_key,),
+    ).fetchone()
+    if not row:
+        return False
+    if raw_size is not None and row["raw_size"] != raw_size:
+        return False
+    if raw_mtime is not None and row["raw_mtime"] is not None:
+        if abs(float(row["raw_mtime"]) - float(raw_mtime)) > 0.01:
+            return False
+    return True
+
+
+def upsert_session(con, source_key, session, turns):
+    """Atomically replace one session's metadata + turns and record its source watermark."""
+    skey = session["session_key"]
+    user_chars = sum(len(t["text"]) for t in turns if t["role"] == "user")
+    asst_chars = sum(len(t["text"]) for t in turns if t["role"] == "assistant")
+
+    # Delete existing turns first so FTS5 delete triggers run cleanly.
+    con.execute("DELETE FROM turns WHERE session_key = ?", (skey,))
+    con.execute(
+        """
+        INSERT INTO sessions (
+            session_key, runtime, session_id, parent_id, is_subagent,
+            title, project, cwd, git_branch, model,
+            started_at, ended_at, archived, raw_path, raw_size,
+            turn_count, user_chars, assistant_chars
+        ) VALUES (
+            :session_key, :runtime, :session_id, :parent_id, :is_subagent,
+            :title, :project, :cwd, :git_branch, :model,
+            :started_at, :ended_at, :archived, :raw_path, :raw_size,
+            :turn_count, :user_chars, :assistant_chars
+        )
+        ON CONFLICT(session_key) DO UPDATE SET
+            parent_id = COALESCE(excluded.parent_id, sessions.parent_id),
+            is_subagent = excluded.is_subagent,
+            title = COALESCE(NULLIF(excluded.title, ''), sessions.title),
+            project = COALESCE(NULLIF(excluded.project, ''), sessions.project),
+            cwd = COALESCE(NULLIF(excluded.cwd, ''), sessions.cwd),
+            git_branch = COALESCE(NULLIF(excluded.git_branch, ''), sessions.git_branch),
+            model = COALESCE(NULLIF(excluded.model, ''), sessions.model),
+            started_at = COALESCE(excluded.started_at, sessions.started_at),
+            ended_at = COALESCE(excluded.ended_at, sessions.ended_at),
+            archived = excluded.archived,
+            raw_path = COALESCE(excluded.raw_path, sessions.raw_path),
+            raw_size = COALESCE(excluded.raw_size, sessions.raw_size),
+            turn_count = excluded.turn_count,
+            user_chars = excluded.user_chars,
+            assistant_chars = excluded.assistant_chars
+        """,
+        {
+            "session_key": skey,
+            "runtime": session["runtime"],
+            "session_id": session["session_id"],
+            "parent_id": session.get("parent_id"),
+            "is_subagent": 1 if session.get("is_subagent") else 0,
+            "title": session.get("title") or "",
+            "project": session.get("project") or "",
+            "cwd": session.get("cwd") or "",
+            "git_branch": session.get("git_branch") or "",
+            "model": session.get("model") or "",
+            "started_at": session.get("started_at"),
+            "ended_at": session.get("ended_at"),
+            "archived": 1 if session.get("archived") else 0,
+            "raw_path": session.get("raw_path") or "",
+            "raw_size": session.get("raw_size"),
+            "turn_count": len(turns),
+            "user_chars": user_chars,
+            "assistant_chars": asst_chars,
+        },
+    )
+    if turns:
+        con.executemany(
+            """
+            INSERT INTO turns (
+                session_key, seq, role, origin, timestamp, text, raw_path, byte_offset, byte_length
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    skey,
+                    idx,
+                    t["role"],
+                    t["origin"],
+                    t.get("timestamp"),
+                    t["text"],
+                    t.get("raw_path") or session.get("raw_path") or "",
+                    t.get("byte_offset"),
+                    t.get("byte_length"),
+                )
+                for idx, t in enumerate(turns, 1)
+            ],
+        )
+    con.execute(
+        """
+        INSERT INTO sources (source_key, runtime, raw_path, raw_mtime, raw_size, indexed_at, is_subagent)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_key) DO UPDATE SET
+            raw_path = excluded.raw_path,
+            raw_mtime = excluded.raw_mtime,
+            raw_size = excluded.raw_size,
+            indexed_at = excluded.indexed_at,
+            is_subagent = excluded.is_subagent
+        """,
+        (
+            source_key,
+            session["runtime"],
+            session.get("raw_path") or "",
+            session.get("raw_mtime"),
+            session.get("raw_size"),
+            time.time(),
+            1 if session.get("is_subagent") else 0,
+        ),
+    )
+
+
+# ---- Claude Code parser -----------------------------------------------------
+
+
+def load_claude_desktop_meta():
+    """Map cliSessionId -> {title, cwd, archived, created_at, last_activity} from local_*.json."""
+    meta = {}
+    if not CLAUDE_APP_SESSIONS.is_dir():
+        return meta
+    for p in CLAUDE_APP_SESSIONS.glob("*/*/local_*.json"):
+        try:
+            rec = json.loads(p.read_text(errors="replace"))
+        except (OSError, ValueError):
+            continue
+        cid = rec.get("cliSessionId")
+        if not cid:
+            continue
+        meta[cid] = {
+            "title": (rec.get("title") or "").strip(),
+            "cwd": rec.get("cwd") or "",
+            "archived": bool(rec.get("isArchived")),
+            "created_at": _iso_from_epoch(rec.get("createdAt")),
+            "last_activity": _iso_from_epoch(rec.get("lastActivityAt")),
+        }
+    return meta
+
+
+def _summarize_claude_tool_use(block):
+    name = block.get("name") or "tool"
+    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+    if name in ("Bash", "bash", "run_command"):
+        cmd = inp.get("command") or inp.get("CommandLine") or ""
+        return f"{name}: {_trunc(str(cmd), 220)}" if cmd else name
+    for k in ("file_path", "path", "Path", "TargetFile", "pattern", "query", "url", "description", "prompt"):
+        if inp.get(k):
+            return f"{name}: {_trunc(str(inp[k]), 200)}"
+    return name
+
+
+def _extract_wrap_up_actions(blocks):
+    """Collect button messages offered by mcp__ccd_turn__wrap_up so clicks are flagged."""
+    out = set()
+    for b in blocks:
+        if not isinstance(b, dict) or b.get("type") != "tool_use":
+            continue
+        if "wrap_up" not in (b.get("name") or ""):
+            continue
+        inp = b.get("input") or {}
+        actions = inp.get("actions") if isinstance(inp, dict) else None
+        if isinstance(actions, list):
+            for a in actions:
+                if isinstance(a, dict):
+                    for k in ("message", "prompt", "label", "text"):
+                        v = a.get(k)
+                        if isinstance(v, str) and v.strip():
+                            out.add(_norm(v))
+    return out
+
+
+def _clean_claude_user(obj, raw_text, *, is_subagent=False, wrap_up_actions=None):
+    """Return (cleaned_text, origin) or ('', '') if noise/tool_result."""
+    if "toolUseResult" in obj:
+        return "", ""
+    if obj.get("isSidechain") and not is_subagent:
+        return "", ""
+    text = SYSTEM_REMINDER_RE.sub("", raw_text or "").strip()
+    text = _strip_b64(text)
+    if not text:
+        return "", ""
+    if obj.get("isMeta"):
+        if BARE_COMMAND_RE.match(text):
+            return text, "human"
+        return "", ""
+    if text.startswith(CLAUDE_DROP_PREFIXES):
+        return "", ""
+    if text.startswith(RELAY_PREFIXES):
+        return text, "relay"
+    cmd_name = COMMAND_NAME_RE.search(text)
+    if cmd_name:
+        cmd_args = COMMAND_ARGS_RE.search(text)
+        rendered = f"{cmd_name.group(1)} {cmd_args.group(1) if cmd_args else ''}".strip()
+        origin = "relay" if cmd_name.group(1).strip() in ("/relay", "/relay-send") else "human"
+        return rendered, origin
+    cleaned = ATTACH_MARK_RE.sub("", text).strip()
+    if not cleaned:
+        return "", ""
+    if wrap_up_actions and _norm(cleaned) in wrap_up_actions:
+        return cleaned, "wrap_up_button"
+    return cleaned, "human"
+
+
+def parse_claude_jsonl(path, desktop_meta=None, *, is_subagent=False, parent_id=None, project_hint=""):
+    """Parse one local Claude Code .jsonl file (main session or subagent)."""
+    real = os.path.realpath(path)
+    st = os.lstat(real)
+    if st.st_flags & SF_DATALESS:
+        raise RuntimeError(f"Refusing to read dataless iCloud file: {path}")
+
+    p = Path(path)
+    stem = p.stem
+    if is_subagent:
+        session_id = f"{parent_id}/{stem}" if parent_id else stem
+    else:
+        session_id = stem
+
+    meta = (desktop_meta or {}).get(parent_id if is_subagent else stem, {})
+    title = meta.get("title") or ""
+    cwd = meta.get("cwd") or ""
+    git_branch = ""
+    model = ""
+    archived = meta.get("archived", False)
+    started_at = meta.get("created_at")
+    ended_at = meta.get("last_activity")
+
+    turns = []
+    pending_qop_norm = None
+    last_wrap_up = set()
+    first_user_seen = False
+
+    with open(real, "rb") as fh:
+        while True:
+            offset = fh.tell()
+            raw_line = fh.readline()
+            if not raw_line:
+                break
+            length = len(raw_line)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+
+            ts = _iso_from_epoch(obj.get("timestamp"))
+            if ts:
+                if not started_at or ts < started_at:
+                    started_at = ts
+                if not ended_at or ts > ended_at:
+                    ended_at = ts
+            if not cwd and isinstance(obj.get("cwd"), str) and obj["cwd"]:
+                cwd = obj["cwd"]
+            if not git_branch and isinstance(obj.get("gitBranch"), str) and obj["gitBranch"]:
+                git_branch = obj["gitBranch"]
+
+            otype = obj.get("type")
+            if otype in ("custom-title", "ai-title"):
+                cand = (obj.get("customTitle") or obj.get("aiTitle") or obj.get("title") or "").strip()
+                if cand and (otype == "custom-title" or not title):
+                    title = cand
+                continue
+
+            if otype == "queue-operation":
+                if obj.get("operation") != "enqueue":
+                    continue
+                content = obj.get("content")
+                if isinstance(content, str):
+                    raw_text = content
+                elif isinstance(content, list):
+                    raw_text = "\n\n".join(
+                        b.get("text", "") for b in content
+                        if isinstance(b, dict) and b.get("type") == "text"
+                    )
+                else:
+                    continue
+                cleaned, origin = _clean_claude_user({}, raw_text, is_subagent=is_subagent)
+                if not cleaned:
+                    continue
+                if origin == "human":
+                    origin = "agent_brief" if (is_subagent and not first_user_seen) else "queue_op"
+                first_user_seen = True
+                pending_qop_norm = _norm(cleaned)
+                turns.append({
+                    "role": "user",
+                    "origin": origin,
+                    "timestamp": ts,
+                    "text": cleaned,
+                    "raw_path": str(real),
+                    "byte_offset": offset,
+                    "byte_length": length,
+                })
+                continue
+
+            if otype == "user":
+                msg = obj.get("message") or {}
+                content = msg.get("content")
+                if isinstance(content, str):
+                    raw_text = content
+                elif isinstance(content, list):
+                    raw_text = "\n\n".join(
+                        b.get("text", "") for b in content
+                        if isinstance(b, dict) and b.get("type") == "text"
+                    )
+                else:
+                    raw_text = ""
+                cleaned, origin = _clean_claude_user(
+                    obj, raw_text, is_subagent=is_subagent, wrap_up_actions=last_wrap_up
+                )
+                if not cleaned:
+                    continue
+                if pending_qop_norm is not None and _norm(cleaned) == pending_qop_norm:
+                    pending_qop_norm = None
+                    continue
+                pending_qop_norm = None
+                last_wrap_up = set()
+                if is_subagent and not first_user_seen and origin == "human":
+                    origin = "agent_brief"
+                first_user_seen = True
+                turns.append({
+                    "role": "user",
+                    "origin": origin,
+                    "timestamp": ts,
+                    "text": cleaned,
+                    "raw_path": str(real),
+                    "byte_offset": offset,
+                    "byte_length": length,
+                })
+                continue
+
+            if otype == "assistant":
+                pending_qop_norm = None
+                msg = obj.get("message") or {}
+                m_val = msg.get("model")
+                if isinstance(m_val, str) and m_val and m_val != "<synthetic>":
+                    model = m_val
+                content = msg.get("content")
+                text_parts = []
+                tool_summaries = []
+                if isinstance(content, str):
+                    if content.strip():
+                        text_parts.append(content.strip())
+                elif isinstance(content, list):
+                    wrap_actions = _extract_wrap_up_actions(content)
+                    if wrap_actions:
+                        last_wrap_up = wrap_actions
+                    for b in content:
+                        if not isinstance(b, dict):
+                            continue
+                        btype = b.get("type")
+                        if btype == "text" and b.get("text"):
+                            text_parts.append(b["text"].strip())
+                        elif btype == "tool_use":
+                            tool_summaries.append(_summarize_claude_tool_use(b))
+                vis = "\n\n".join(t for t in text_parts if t).strip()
+                if vis:
+                    turns.append({
+                        "role": "assistant",
+                        "origin": "assistant",
+                        "timestamp": ts,
+                        "text": _strip_b64(vis),
+                        "raw_path": str(real),
+                        "byte_offset": offset,
+                        "byte_length": length,
+                    })
+                if tool_summaries:
+                    turns.append({
+                        "role": "tool_summary",
+                        "origin": "tool",
+                        "timestamp": ts,
+                        "text": "\n".join(tool_summaries),
+                        "raw_path": str(real),
+                        "byte_offset": offset,
+                        "byte_length": length,
+                    })
+
+    if not started_at:
+        started_at = _iso_from_epoch(getattr(st, "st_birthtime", None) or st.st_mtime)
+    if not ended_at:
+        ended_at = _iso_from_epoch(st.st_mtime)
+
+    project = _project_from_cwd(cwd) or _project_from_claude_dir(project_hint)
+    if is_subagent and title:
+        title = f"{title} [subagent {stem}]"
+    elif not title:
+        title = session_id
+
+    if not archived and str(real).startswith(str(AGENT_TRANSCRIPTS)):
+        archived = True
+
+    session = {
+        "session_key": f"claude:{session_id}",
+        "runtime": "claude",
+        "session_id": session_id,
+        "parent_id": parent_id if is_subagent else None,
+        "is_subagent": is_subagent,
+        "title": title,
+        "project": project,
+        "cwd": cwd,
+        "git_branch": git_branch,
+        "model": model,
+        "started_at": started_at,
+        "ended_at": ended_at,
+        "archived": archived,
+        "raw_path": str(real),
+        "raw_mtime": st.st_mtime,
+        "raw_size": st.st_size,
+    }
+    return session, turns
+
+
+def discover_claude_files():
+    """Find every unique Claude .jsonl across ~/.claude/projects AND iCloud Agent transcripts
+    (catching the 1,036 orphaned subagents whose local symlinks were pruned).
+    Returns list of dicts: {source_key, path, real_path, is_subagent, parent_id, project_dir, dataless, mtime, size}.
+    """
+    seen_real = {}
+    roots = [CLAUDE_PROJECTS, AGENT_TRANSCRIPTS / "claude" / "projects"]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for proj_dir in sorted(root.iterdir()):
+            if not proj_dir.is_dir():
+                continue
+            for dirpath, _, names in os.walk(proj_dir):
+                for name in names:
+                    if not name.endswith(".jsonl"):
+                        continue
+                    p = Path(dirpath) / name
+                    try:
+                        real = os.path.realpath(p)
+                        st = os.lstat(real)
+                    except OSError:
+                        continue
+                    if real in seen_real:
+                        continue
+                    rel = p.relative_to(proj_dir)
+                    parts = rel.parts
+                    is_sub = "subagents" in parts
+                    parent_id = None
+                    if is_sub:
+                        for part in parts:
+                            if UUID_RE.fullmatch(part):
+                                parent_id = part
+                                break
+                    stem = p.stem
+                    sid = f"{parent_id}/{stem}" if (is_sub and parent_id) else stem
+                    seen_real[real] = {
+                        "source_key": f"claude:{sid}",
+                        "path": str(p),
+                        "real_path": real,
+                        "is_subagent": is_sub,
+                        "parent_id": parent_id,
+                        "project_dir": proj_dir.name,
+                        "dataless": bool(getattr(st, "st_flags", 0) & SF_DATALESS),
+                        "mtime": st.st_mtime,
+                        "size": st.st_size,
+                    }
+    return list(seen_real.values())
+
+
+# ---- Codex parser (local SQLite + single-file rollout) ----------------------
+
+
+def _clean_codex_user(text, *, is_subagent=False):
+    text = (text or "").strip()
+    if not text or text.startswith(CODEX_DROP_PREFIXES):
+        return "", ""
+    if text.startswith(RELAY_PREFIXES):
+        return _strip_b64(text), "relay"
+    origin = "agent_brief" if is_subagent else "human"
+    if "Files mentioned by the user:" in text:
+        req = CODEX_MY_REQUEST_RE.search(text)
+        if req:
+            header = text[: req.start()]
+            body = text[req.end() :].strip()
+            names = [m.group(1).strip() for m in CODEX_ATTACHED_NAME_RE.finditer(header)]
+            origin = "attachment"
+            if names and body:
+                return f"[Attached: {', '.join(names)}]\n\n{_strip_b64(body)}", origin
+            if body:
+                return _strip_b64(body), origin
+            if names:
+                return f"[Attached: {', '.join(names)}]", origin
+            return "", ""
+        text = CODEX_FILE_MANIFEST_RE.sub("", text).strip()
+    return _strip_b64(text), origin
+
+
+def _summarize_codex_item(itype, item):
+    if itype == "commandExecution":
+        cmd = item.get("command") or ""
+        ec = item.get("exitCode")
+        suffix = f" [exit {ec}]" if ec is not None else ""
+        return f"cmd{suffix}: {_trunc(str(cmd), 220)}"
+    if itype == "fileChange":
+        changes = item.get("changes") or []
+        parts = []
+        for c in changes[:10]:
+            if isinstance(c, dict):
+                kind = c.get("kind") or "edit"
+                path = c.get("path") or ""
+                if path:
+                    parts.append(f"{kind}:{path}")
+        if len(changes) > 10:
+            parts.append(f"+{len(changes) - 10} more")
+        return "files: " + ", ".join(parts) if parts else ""
+    if itype == "mcpToolCall":
+        srv = item.get("server") or "mcp"
+        tool = item.get("tool") or ""
+        return f"mcp:{srv}.{tool}" if tool else f"mcp:{srv}"
+    if itype == "webSearch":
+        q = item.get("query") or ""
+        return f"webSearch: {_trunc(str(q), 200)}" if q else "webSearch"
+    if itype == "imageView":
+        p = item.get("path") or ""
+        return f"imageView: {p}" if p else ""
+    return ""
+
+
+def ingest_codex_sqlite(con, *, force=False):
+    """Incrementally index ALL Codex threads from local state_5.sqlite + thread_history_1.sqlite.
+    Zero iCloud downloads!
+    """
+    state_db = CODEX_HOME / "state_5.sqlite"
+    hist_db = CODEX_HOME / "thread_history_1.sqlite"
+    if not hist_db.is_file():
+        return {"indexed": 0, "skipped": 0}
+
+    # Load titles from session_index.jsonl as secondary title fallback
+    idx_titles = {}
+    sidx = CODEX_HOME / "session_index.jsonl"
+    if sidx.is_file():
+        for line in sidx.read_text(errors="replace").splitlines():
+            try:
+                o = json.loads(line)
+                if o.get("id") and o.get("thread_name"):
+                    idx_titles[o["id"]] = o["thread_name"]
+            except ValueError:
+                pass
+
+    threads_meta = {}
+    parent_map = {}
+    if state_db.is_file():
+        scon = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True, timeout=5.0)
+        scon.row_factory = sqlite3.Row
+        try:
+            for row in scon.execute(
+                """
+                SELECT id, rollout_path, created_at, updated_at, source, cwd,
+                       title, name, model, reasoning_effort, git_branch, archived
+                  FROM threads
+                """
+            ):
+                threads_meta[row["id"]] = dict(row)
+            try:
+                for row in scon.execute(
+                    "SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges"
+                ):
+                    parent_map[row["child_thread_id"]] = row["parent_thread_id"]
+            except sqlite3.Error:
+                pass
+        finally:
+            scon.close()
+
+    hcon = sqlite3.connect(f"file:{hist_db}?mode=ro", uri=True, timeout=10.0)
+    hcon.row_factory = sqlite3.Row
+    indexed = skipped = 0
+    try:
+        # Per-thread watermarks: item count + latest created_at_ms
+        counts = dict(
+            hcon.execute(
+                "SELECT thread_id, COUNT(*) FROM thread_items GROUP BY thread_id"
+            ).fetchall()
+        )
+        max_ts = dict(
+            hcon.execute(
+                "SELECT thread_id, MAX(created_at_ms) FROM thread_items GROUP BY thread_id"
+            ).fetchall()
+        )
+        # Turn byte offsets: (thread_id, turn_id) -> rollout_byte_offset
+        turn_offsets = {}
+        try:
+            for tid, turn_id, off in hcon.execute(
+                "SELECT thread_id, turn_id, rollout_byte_offset FROM thread_turns"
+            ):
+                turn_offsets[(tid, turn_id)] = off
+        except sqlite3.Error:
+            pass
+
+        all_tids = sorted(set(counts.keys()) | set(threads_meta.keys()))
+        for tid in all_tids:
+            icount = counts.get(tid, 0)
+            if icount == 0:
+                continue
+            tm = threads_meta.get(tid, {})
+            updated = tm.get("updated_at") or ((max_ts.get(tid) or 0) / 1000.0)
+            source_key = f"codex:{tid}"
+            if not force and _source_current(con, source_key, updated, icount):
+                skipped += 1
+                continue
+
+            parent_id = parent_map.get(tid)
+            src = tm.get("source") or ""
+            if not parent_id and isinstance(src, str) and src.startswith("{"):
+                try:
+                    so = json.loads(src)
+                    parent_id = (
+                        so.get("subagent", {})
+                        .get("thread_spawn", {})
+                        .get("parent_thread_id")
+                    )
+                except ValueError:
+                    pass
+            is_sub = bool(parent_id)
+
+            rollout_path = tm.get("rollout_path") or ""
+            if rollout_path and os.path.islink(rollout_path):
+                rollout_path = os.path.realpath(rollout_path)
+
+            rows = hcon.execute(
+                """
+                SELECT turn_id, item_type, created_at_ms, item_json
+                  FROM thread_items
+                 WHERE thread_id = ?
+                   AND item_type IN (
+                       'userMessage', 'agentMessage',
+                       'commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageView'
+                   )
+                 ORDER BY rollout_ordinal ASC
+                """,
+                (tid,),
+            ).fetchall()
+
+            turns = []
+            pending_tools = []
+            pending_tool_ts = None
+            pending_tool_off = None
+            started_at = _iso_from_epoch(tm.get("created_at"))
+            ended_at = _iso_from_epoch(tm.get("updated_at"))
+            first_user_seen = False
+
+            def flush_tools():
+                nonlocal pending_tools, pending_tool_ts, pending_tool_off
+                if pending_tools:
+                    turns.append({
+                        "role": "tool_summary",
+                        "origin": "tool",
+                        "timestamp": pending_tool_ts,
+                        "text": "\n".join(pending_tools[:40])
+                        + (f"\n[+{len(pending_tools) - 40} more actions]" if len(pending_tools) > 40 else ""),
+                        "raw_path": rollout_path or str(hist_db),
+                        "byte_offset": pending_tool_off,
+                        "byte_length": None,
+                    })
+                    pending_tools = []
+                    pending_tool_ts = None
+                    pending_tool_off = None
+
+            for row in rows:
+                itype = row["item_type"]
+                ts = _iso_from_epoch(row["created_at_ms"])
+                if ts:
+                    if not started_at or ts < started_at:
+                        started_at = ts
+                    if not ended_at or ts > ended_at:
+                        ended_at = ts
+                off = turn_offsets.get((tid, row["turn_id"]))
+                try:
+                    item = json.loads(row["item_json"])
+                except ValueError:
+                    continue
+
+                if itype == "userMessage":
+                    flush_tools()
+                    parts = item.get("content") or []
+                    text_chunks = [
+                        p.get("text", "")
+                        for p in parts
+                        if isinstance(p, dict) and p.get("type") == "text" and p.get("text")
+                    ]
+                    has_img = any(
+                        isinstance(p, dict) and p.get("type") in ("image", "localImage")
+                        for p in parts
+                    )
+                    raw_text = "\n\n".join(text_chunks).strip()
+                    cleaned, origin = _clean_codex_user(
+                        raw_text, is_subagent=(is_sub and not first_user_seen)
+                    )
+                    if has_img and cleaned and origin == "human":
+                        origin = "attachment"
+                    if not cleaned:
+                        continue
+                    first_user_seen = True
+                    turns.append({
+                        "role": "user",
+                        "origin": origin,
+                        "timestamp": ts,
+                        "text": cleaned,
+                        "raw_path": rollout_path or str(hist_db),
+                        "byte_offset": off,
+                        "byte_length": None,
+                    })
+                elif itype == "agentMessage":
+                    flush_tools()
+                    text = _strip_b64((item.get("text") or "").strip())
+                    if not text:
+                        continue
+                    turns.append({
+                        "role": "assistant",
+                        "origin": "assistant",
+                        "timestamp": ts,
+                        "text": text,
+                        "raw_path": rollout_path or str(hist_db),
+                        "byte_offset": off,
+                        "byte_length": None,
+                    })
+                else:
+                    summary = _summarize_codex_item(itype, item)
+                    if summary:
+                        if pending_tool_ts is None:
+                            pending_tool_ts = ts
+                            pending_tool_off = off
+                        pending_tools.append(summary)
+            flush_tools()
+
+            title = (tm.get("name") or tm.get("title") or idx_titles.get(tid) or tid).strip()
+            cwd = tm.get("cwd") or ""
+            model = tm.get("model") or ""
+            effort = tm.get("reasoning_effort") or ""
+            if model and effort:
+                model = f"{model} ({effort})"
+            session = {
+                "session_key": source_key,
+                "runtime": "codex",
+                "session_id": tid,
+                "parent_id": parent_id,
+                "is_subagent": is_sub,
+                "title": title,
+                "project": _project_from_cwd(cwd),
+                "cwd": cwd,
+                "git_branch": tm.get("git_branch") or "",
+                "model": model,
+                "started_at": started_at,
+                "ended_at": ended_at,
+                "archived": bool(tm.get("archived", True)),
+                "raw_path": rollout_path or str(hist_db),
+                "raw_mtime": updated,
+                "raw_size": icount,
+            }
+            upsert_session(con, source_key, session, turns)
+            indexed += 1
+            if indexed % 50 == 0:
+                con.commit()
+        con.commit()
+    finally:
+        hcon.close()
+    return {"indexed": indexed, "skipped": skipped}
+
+
+def parse_codex_rollout(path):
+    """Parse one local Codex rollout (.jsonl or .jsonl.zst), used by offload pre-evict hook."""
+    real = os.path.realpath(path)
+    st = os.lstat(real)
+    if st.st_flags & SF_DATALESS:
+        raise RuntimeError(f"Refusing to read dataless iCloud file: {path}")
+
+    m = UUID_RE.findall(os.path.basename(real))
+    tid = m[-1] if m else Path(real).stem
+    cwd = ""
+    model = ""
+    started_at = ended_at = None
+    turns = []
+    pending_tools = []
+    pending_ts = None
+    pending_off = None
+
+    def flush_tools():
+        nonlocal pending_tools, pending_ts, pending_off
+        if pending_tools:
+            turns.append({
+                "role": "tool_summary",
+                "origin": "tool",
+                "timestamp": pending_ts,
+                "text": "\n".join(pending_tools[:40]),
+                "raw_path": real,
+                "byte_offset": pending_off,
+                "byte_length": None,
+            })
+            pending_tools = []
+            pending_ts = pending_off = None
+
+    def iter_lines_with_offset():
+        if real.endswith(".zst"):
+            zstd = shutil.which("zstd") or "/opt/homebrew/bin/zstd"
+            proc = subprocess.Popen([zstd, "-dc", real], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                assert proc.stdout is not None
+                for raw in proc.stdout:
+                    yield None, len(raw), raw
+            finally:
+                if proc.stdout:
+                    proc.stdout.close()
+                proc.wait()
+        else:
+            with open(real, "rb") as fh:
+                while True:
+                    off = fh.tell()
+                    raw = fh.readline()
+                    if not raw:
+                        break
+                    yield off, len(raw), raw
+
+    for offset, length, raw in iter_lines_with_offset():
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        ts = _iso_from_epoch(obj.get("timestamp"))
+        if ts:
+            if not started_at or ts < started_at:
+                started_at = ts
+            if not ended_at or ts > ended_at:
+                ended_at = ts
+        otype = obj.get("type")
+        payload = obj.get("payload") or {}
+        if otype == "session_meta":
+            tid = payload.get("id") or tid
+            cwd = payload.get("cwd") or cwd
+            continue
+        if otype == "turn_context":
+            model = payload.get("model") or model
+            cwd = payload.get("cwd") or cwd
+            continue
+        if otype != "response_item":
+            continue
+        ptype = payload.get("type")
+        if ptype == "message":
+            role = payload.get("role")
+            parts = payload.get("content") or []
+            raw_text = "\n\n".join(
+                p.get("text") or p.get("input_text") or p.get("output_text") or ""
+                for p in parts
+                if isinstance(p, dict)
+            ).strip()
+            if role == "user":
+                flush_tools()
+                cleaned, origin = _clean_codex_user(raw_text)
+                if cleaned:
+                    turns.append({
+                        "role": "user",
+                        "origin": origin,
+                        "timestamp": ts,
+                        "text": cleaned,
+                        "raw_path": real,
+                        "byte_offset": offset,
+                        "byte_length": length,
+                    })
+            elif role == "assistant":
+                flush_tools()
+                if raw_text:
+                    turns.append({
+                        "role": "assistant",
+                        "origin": "assistant",
+                        "timestamp": ts,
+                        "text": _strip_b64(raw_text),
+                        "raw_path": real,
+                        "byte_offset": offset,
+                        "byte_length": length,
+                    })
+        elif ptype in ("function_call", "custom_tool_call"):
+            tname = payload.get("name") or ptype
+            args = _trunc(str(payload.get("arguments") or payload.get("input") or ""), 180)
+            if pending_ts is None:
+                pending_ts, pending_off = ts, offset
+            pending_tools.append(f"{tname}: {args}" if args else tname)
+    flush_tools()
+
+    session = {
+        "session_key": f"codex:{tid}",
+        "runtime": "codex",
+        "session_id": tid,
+        "parent_id": None,
+        "is_subagent": False,
+        "title": tid,
+        "project": _project_from_cwd(cwd),
+        "cwd": cwd,
+        "git_branch": "",
+        "model": model,
+        "started_at": started_at or _iso_from_epoch(st.st_mtime),
+        "ended_at": ended_at or _iso_from_epoch(st.st_mtime),
+        "archived": True,
+        "raw_path": real,
+        "raw_mtime": st.st_mtime,
+        "raw_size": st.st_size,
+    }
+    return session, turns
+
+
+# ---- Antigravity parser (local JSONL + local conversations_fts fallback) ----
+
+
+def _clean_agy_user(content):
+    if not isinstance(content, str) or not content.strip():
+        return "", ""
+    m = AGY_USER_REQUEST_RE.search(content)
+    text = m.group(1) if m else AGY_WRAPPER_RE.sub("", content)
+    text = SYSTEM_REMINDER_RE.sub("", text).strip()
+    if not text:
+        return "", ""
+    if text.startswith(RELAY_PREFIXES):
+        return text, "relay"
+    return text, "human"
+
+
+def _agy_workspace_cwd(raw):
+    if not raw:
+        return ""
+    s = str(raw).strip()
+    if s.startswith("["):
+        try:
+            arr = json.loads(s)
+            s = arr[0] if arr else ""
+        except ValueError:
+            pass
+    if s.startswith("file://"):
+        from urllib.parse import unquote, urlparse
+        s = unquote(urlparse(s).path)
+    return s
+
+
+def parse_antigravity_jsonl(path, conv_id=None, summary_meta=None):
+    real = os.path.realpath(path)
+    st = os.lstat(real)
+    if st.st_flags & SF_DATALESS:
+        raise RuntimeError(f"Refusing to read dataless iCloud file: {path}")
+
+    if not conv_id:
+        for part in Path(path).parts:
+            if UUID_RE.fullmatch(part):
+                conv_id = part
+                break
+    conv_id = conv_id or Path(path).stem
+    meta = summary_meta or {}
+    parent_id = meta.get("parent_conversation_id") or None
+    is_sub = bool(parent_id or (meta.get("nesting_depth") or 0) > 0)
+
+    turns = []
+    model = ""
+    started_at = ended_at = None
+    first_user_seen = False
+
+    with open(real, "rb") as fh:
+        while True:
+            offset = fh.tell()
+            raw_line = fh.readline()
+            if not raw_line:
+                break
+            length = len(raw_line)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            ts = _iso_from_epoch(rec.get("created_at"))
+            if ts:
+                if not started_at or ts < started_at:
+                    started_at = ts
+                if not ended_at or ts > ended_at:
+                    ended_at = ts
+            kind = rec.get("type")
+            if kind == "USER_INPUT":
+                cleaned, origin = _clean_agy_user(rec.get("content") or "")
+                media = rec.get("media") or []
+                media_names = [
+                    os.path.basename(m.get("uri") or "")
+                    for m in media
+                    if isinstance(m, dict) and m.get("uri")
+                ]
+                if media_names:
+                    prefix = f"[Attached: {', '.join(media_names)}]"
+                    cleaned = f"{prefix}\n\n{cleaned}" if cleaned else prefix
+                    if origin == "human":
+                        origin = "attachment"
+                if not cleaned:
+                    continue
+                if is_sub and not first_user_seen and origin == "human":
+                    origin = "agent_brief"
+                first_user_seen = True
+                turns.append({
+                    "role": "user",
+                    "origin": origin or "human",
+                    "timestamp": ts,
+                    "text": cleaned,
+                    "raw_path": real,
+                    "byte_offset": offset,
+                    "byte_length": length,
+                })
+            elif kind == "PLANNER_RESPONSE":
+                if isinstance(rec.get("model"), str) and rec["model"]:
+                    model = rec["model"]
+                content = (rec.get("content") or "").strip()
+                if content:
+                    turns.append({
+                        "role": "assistant",
+                        "origin": "assistant",
+                        "timestamp": ts,
+                        "text": _strip_b64(content),
+                        "raw_path": real,
+                        "byte_offset": offset,
+                        "byte_length": length,
+                    })
+                tcalls = rec.get("tool_calls") or []
+                if isinstance(tcalls, list) and tcalls:
+                    summaries = []
+                    for tc in tcalls:
+                        if not isinstance(tc, dict):
+                            continue
+                        tname = tc.get("name") or "tool"
+                        args = tc.get("arguments") or tc.get("args") or {}
+                        detail = ""
+                        if isinstance(args, dict):
+                            for k in ("CommandLine", "Path", "Query", "Url", "Prompt", "Role"):
+                                if args.get(k):
+                                    detail = _trunc(str(args[k]), 200)
+                                    break
+                        elif isinstance(args, str) and args:
+                            detail = _trunc(args, 180)
+                        summaries.append(f"{tname}: {detail}" if detail else tname)
+                    if summaries:
+                        turns.append({
+                            "role": "tool_summary",
+                            "origin": "tool",
+                            "timestamp": ts,
+                            "text": "\n".join(summaries),
+                            "raw_path": real,
+                            "byte_offset": offset,
+                            "byte_length": length,
+                        })
+
+    cwd = _agy_workspace_cwd(meta.get("workspace_uris"))
+    session = {
+        "session_key": f"antigravity:{conv_id}",
+        "runtime": "antigravity",
+        "session_id": conv_id,
+        "parent_id": parent_id,
+        "is_subagent": is_sub,
+        "title": (meta.get("title") or conv_id).strip(),
+        "project": _project_from_cwd(cwd),
+        "cwd": cwd,
+        "git_branch": "",
+        "model": model,
+        "started_at": started_at or _iso_from_epoch(meta.get("last_user_input_time")) or _iso_from_epoch(st.st_mtime),
+        "ended_at": ended_at or _iso_from_epoch(meta.get("last_modified_time")) or _iso_from_epoch(st.st_mtime),
+        "archived": bool(meta.get("archived")),
+        "raw_path": real,
+        "raw_mtime": st.st_mtime,
+        "raw_size": st.st_size,
+    }
+    return session, turns
+
+
+def ingest_antigravity(con, *, force=False):
+    """Index all local Antigravity conversations (full JSONL when local, else local conversations_fts)."""
+    db_path = ANTIGRAVITY_DIR / "conversation_summaries.db"
+    brain_dir = ANTIGRAVITY_DIR / "brain"
+    summaries = {}
+    archived_ids = set()
+    fts_chunks = {}
+
+    if db_path.is_file():
+        acon = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        acon.row_factory = sqlite3.Row
+        try:
+            for r in acon.execute(
+                """
+                SELECT conversation_id, title, workspace_uris, last_modified_time,
+                       last_user_input_time, parent_conversation_id, nesting_depth
+                  FROM conversation_summaries
+                """
+            ):
+                summaries[r["conversation_id"]] = dict(r)
+            try:
+                for r in acon.execute(
+                    "SELECT conversation_id FROM conversations_fts WHERE archived = 1"
+                ):
+                    archived_ids.add(r[0])
+                for r in acon.execute(
+                    """
+                    SELECT conversation_id, chunk_index, last_modified_time, user_body, agent_body
+                      FROM conversations_fts
+                     WHERE chunk_index >= 0
+                     ORDER BY conversation_id, chunk_index ASC
+                    """
+                ):
+                    fts_chunks.setdefault(r["conversation_id"], []).append(dict(r))
+            except sqlite3.Error:
+                pass
+        finally:
+            acon.close()
+
+    # Propagate archived flag from root to child subagents
+    for cid, meta in summaries.items():
+        cur = cid
+        for _ in range(8):
+            p = (summaries.get(cur) or {}).get("parent_conversation_id")
+            if not p:
+                break
+            cur = p
+        meta["archived"] = cur in archived_ids
+
+    all_cids = set(summaries.keys())
+    if brain_dir.is_dir():
+        for entry in brain_dir.iterdir():
+            if entry.is_dir() and UUID_RE.fullmatch(entry.name):
+                all_cids.add(entry.name)
+
+    indexed = skipped = dataless_fallback = 0
+    for cid in sorted(all_cids):
+        meta = summaries.get(cid, {"conversation_id": cid, "archived": cid in archived_ids})
+        logs_dir = brain_dir / cid / ".system_generated" / "logs"
+        chosen = None
+        for fname in ("transcript_full.jsonl", "transcript.jsonl"):
+            cand = logs_dir / fname
+            if cand.exists() and not is_dataless(cand):
+                chosen = cand
+                break
+        if chosen is not None:
+            st = safe_lstat(chosen)
+            if not st:
+                continue
+            source_key = f"antigravity:{cid}"
+            if not force and _source_current(con, source_key, st.st_mtime, st.st_size):
+                skipped += 1
+                continue
+            session, turns = parse_antigravity_jsonl(chosen, conv_id=cid, summary_meta=meta)
+            upsert_session(con, source_key, session, turns)
+            indexed += 1
+            continue
+
+        # Raw JSONL is dataless or absent -> use local conversations_fts with ZERO iCloud I/O!
+        chunks = fts_chunks.get(cid)
+        if not chunks:
+            continue
+        source_key = f"antigravity:{cid}"
+        fts_size = sum(len(c["user_body"] or "") + len(c["agent_body"] or "") for c in chunks)
+        existing = con.execute(
+            "SELECT raw_path, raw_size FROM sources WHERE source_key = ?", (source_key,)
+        ).fetchone()
+        # Never downgrade a full JSONL index back to FTS fallback!
+        if existing and existing["raw_path"] and existing["raw_path"].endswith(".jsonl"):
+            skipped += 1
+            continue
+        if not force and existing and existing["raw_size"] == fts_size:
+            skipped += 1
+            continue
+
+        turns = []
+        raw_jsonl = logs_dir / "transcript_full.jsonl"
+        raw_path = os.path.realpath(raw_jsonl) if raw_jsonl.exists() else str(db_path)
+        ts = _iso_from_epoch(meta.get("last_modified_time"))
+        for c in chunks:
+            u = (c["user_body"] or "").strip()
+            a = (c["agent_body"] or "").strip()
+            if u:
+                turns.append({"role": "user", "origin": "human", "timestamp": ts, "text": u, "raw_path": raw_path})
+            if a:
+                turns.append({"role": "assistant", "origin": "assistant", "timestamp": ts, "text": a, "raw_path": raw_path})
+        cwd = _agy_workspace_cwd(meta.get("workspace_uris"))
+        session = {
+            "session_key": source_key,
+            "runtime": "antigravity",
+            "session_id": cid,
+            "parent_id": meta.get("parent_conversation_id") or None,
+            "is_subagent": bool(meta.get("parent_conversation_id")),
+            "title": (meta.get("title") or cid).strip(),
+            "project": _project_from_cwd(cwd),
+            "cwd": cwd,
+            "git_branch": "",
+            "model": "",
+            "started_at": _iso_from_epoch(meta.get("last_user_input_time")) or ts,
+            "ended_at": ts,
+            "archived": bool(meta.get("archived")),
+            "raw_path": raw_path,
+            "raw_mtime": 0.0,
+            "raw_size": fts_size,
+        }
+        upsert_session(con, source_key, session, turns)
+        indexed += 1
+        dataless_fallback += 1
+
+    con.commit()
+    return {"indexed": indexed, "skipped": skipped, "fts_fallback": dataless_fallback}
+
+
+# ---- OpenCode parser (local SQLite) -----------------------------------------
+
+
+def ingest_opencode(con, *, force=False):
+    if not OPENCODE_DB.is_file():
+        return {"indexed": 0, "skipped": 0}
+    ocon = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=5.0)
+    ocon.row_factory = sqlite3.Row
+    indexed = skipped = 0
+    try:
+        for s in ocon.execute(
+            """
+            SELECT id, parent_id, directory, title, time_created, time_updated,
+                   time_archived, model
+              FROM session_v2
+            """
+        ).fetchall():
+            sid = s["id"]
+            source_key = f"opencode:{sid}"
+            updated = (s["time_updated"] or 0) / 1000.0
+            if not force and _source_current(con, source_key, updated, None):
+                skipped += 1
+                continue
+
+            msgs = ocon.execute(
+                """
+                SELECT id, type, seq, time_created, data
+                  FROM session_message
+                 WHERE session_id = ?
+                 ORDER BY seq ASC
+                """,
+                (sid,),
+            ).fetchall()
+            parts_by_msg = {}
+            for p in ocon.execute(
+                """
+                SELECT message_id, ordinal, type, data
+                  FROM session_part
+                 WHERE session_id = ?
+                 ORDER BY message_id, ordinal ASC
+                """,
+                (sid,),
+            ).fetchall():
+                parts_by_msg.setdefault(p["message_id"], []).append(p)
+
+            turns = []
+            is_sub = bool(s["parent_id"])
+            first_user_seen = False
+            for m in msgs:
+                mtype = m["type"]
+                ts = _iso_from_epoch(m["time_created"])
+                try:
+                    data = json.loads(m["data"] or "{}")
+                except ValueError:
+                    data = {}
+                if mtype == "user":
+                    text = SYSTEM_UPDATE_RE.sub("", data.get("text") or "").strip()
+                    if not text:
+                        continue
+                    origin = "relay" if text.startswith(RELAY_PREFIXES) else (
+                        "agent_brief" if (is_sub and not first_user_seen) else "human"
+                    )
+                    first_user_seen = True
+                    turns.append({
+                        "role": "user",
+                        "origin": origin,
+                        "timestamp": ts,
+                        "text": _strip_b64(text),
+                        "raw_path": str(OPENCODE_DB),
+                    })
+                elif mtype == "assistant":
+                    text_chunks = []
+                    tool_chunks = []
+                    for part in parts_by_msg.get(m["id"], []):
+                        try:
+                            pd = json.loads(part["data"] or "{}")
+                        except ValueError:
+                            continue
+                        if part["type"] == "text" and not pd.get("synthetic") and pd.get("text"):
+                            text_chunks.append(pd["text"].strip())
+                        elif part["type"] == "tool":
+                            tname = pd.get("name") or "tool"
+                            state = pd.get("state") if isinstance(pd.get("state"), dict) else {}
+                            inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+                            detail = ""
+                            for k in ("command", "filePath", "path", "pattern", "url"):
+                                if inp.get(k):
+                                    detail = _trunc(str(inp[k]), 200)
+                                    break
+                            tool_chunks.append(f"{tname}: {detail}" if detail else tname)
+                    if text_chunks:
+                        turns.append({
+                            "role": "assistant",
+                            "origin": "assistant",
+                            "timestamp": ts,
+                            "text": _strip_b64("\n\n".join(text_chunks)),
+                            "raw_path": str(OPENCODE_DB),
+                        })
+                    if tool_chunks:
+                        turns.append({
+                            "role": "tool_summary",
+                            "origin": "tool",
+                            "timestamp": ts,
+                            "text": "\n".join(tool_chunks),
+                            "raw_path": str(OPENCODE_DB),
+                        })
+
+            cwd = s["directory"] or ""
+            session = {
+                "session_key": source_key,
+                "runtime": "opencode",
+                "session_id": sid,
+                "parent_id": s["parent_id"],
+                "is_subagent": is_sub,
+                "title": (s["title"] or sid).strip(),
+                "project": _project_from_cwd(cwd),
+                "cwd": cwd,
+                "git_branch": "",
+                "model": s["model"] or "",
+                "started_at": _iso_from_epoch(s["time_created"]),
+                "ended_at": _iso_from_epoch(s["time_updated"]),
+                "archived": s["time_archived"] is not None,
+                "raw_path": str(OPENCODE_DB),
+                "raw_mtime": updated,
+                "raw_size": None,
+            }
+            upsert_session(con, source_key, session, turns)
+            indexed += 1
+        con.commit()
+    finally:
+        ocon.close()
+    return {"indexed": indexed, "skipped": skipped}
+
+
+# ---- Markdown & Web Export parsers (biography / May chats / claude.ai / ChatGPT) ---
+
+
+MD_TURN_RE = re.compile(r"^#\s+(User|Human|Assistant|Claude|ChatGPT|Model)\s*$", re.M | re.I)
+
+
+def parse_markdown_transcript(path, *, project="archive"):
+    real = os.path.realpath(path)
+    st = os.lstat(real)
+    if st.st_flags & SF_DATALESS:
+        raise RuntimeError(f"Refusing to read dataless iCloud file: {path}")
+    text = Path(real).read_text(errors="replace")
+    matches = list(MD_TURN_RE.finditer(text))
+    turns = []
+    ts = _iso_from_epoch(st.st_mtime)
+    if matches:
+        for i, m in enumerate(matches):
+            speaker = m.group(1).lower()
+            start = m.end()
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            body = re.sub(r"^\s*---\s*$", "", text[start:end], flags=re.M).strip()
+            if not body:
+                continue
+            role = "user" if speaker in ("user", "human") else "assistant"
+            turns.append({
+                "role": role,
+                "origin": "human" if role == "user" else "assistant",
+                "timestamp": ts,
+                "text": _strip_b64(body),
+                "raw_path": real,
+                "byte_offset": m.start(),
+                "byte_length": end - m.start(),
+            })
+    elif text.strip():
+        turns.append({
+            "role": "user",
+            "origin": "human",
+            "timestamp": ts,
+            "text": _strip_b64(text.strip()),
+            "raw_path": real,
+            "byte_offset": 0,
+            "byte_length": st.st_size,
+        })
+    p = Path(real)
+    sid = f"{p.parent.name}/{p.stem}"
+    session = {
+        "session_key": f"markdown:{sid}",
+        "runtime": "markdown",
+        "session_id": sid,
+        "parent_id": None,
+        "is_subagent": False,
+        "title": p.stem,
+        "project": project or p.parent.name,
+        "cwd": str(p.parent),
+        "git_branch": "",
+        "model": "",
+        "started_at": _iso_from_epoch(getattr(st, "st_birthtime", None) or st.st_mtime),
+        "ended_at": ts,
+        "archived": True,
+        "raw_path": real,
+        "raw_mtime": st.st_mtime,
+        "raw_size": st.st_size,
+    }
+    return session, turns
+
+
+def import_web_json(con, path, *, runtime="auto", project="web"):
+    """Import claude.ai conversations.json or ChatGPT conversations.json exports."""
+    real = os.path.realpath(path)
+    st = os.lstat(real)
+    if st.st_flags & SF_DATALESS:
+        raise RuntimeError(f"Refusing to read dataless iCloud file: {path}")
+    data = json.loads(Path(real).read_text(errors="replace"))
+    if isinstance(data, dict) and "conversations" in data:
+        data = data["conversations"]
+    if not isinstance(data, list):
+        raise ValueError(f"Unsupported JSON export shape in {path}")
+
+    indexed = 0
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        # Claude.ai export format
+        if "chat_messages" in item and runtime in ("auto", "claude_web"):
+            cid = str(item.get("uuid") or item.get("id") or f"claude-web-{indexed}")
+            turns = []
+            for m in item.get("chat_messages") or []:
+                sender = (m.get("sender") or "").lower()
+                text = (m.get("text") or "").strip()
+                if not text and isinstance(m.get("content"), list):
+                    text = "\n\n".join(
+                        c.get("text", "") for c in m["content"]
+                        if isinstance(c, dict) and c.get("type") == "text"
+                    ).strip()
+                if not text:
+                    continue
+                role = "user" if sender == "human" else "assistant"
+                turns.append({
+                    "role": role,
+                    "origin": "human" if role == "user" else "assistant",
+                    "timestamp": _iso_from_epoch(m.get("created_at")),
+                    "text": _strip_b64(text),
+                    "raw_path": real,
+                })
+            session = {
+                "session_key": f"claude_web:{cid}",
+                "runtime": "claude_web",
+                "session_id": cid,
+                "parent_id": None,
+                "is_subagent": False,
+                "title": (item.get("name") or cid).strip(),
+                "project": project,
+                "cwd": "",
+                "git_branch": "",
+                "model": "",
+                "started_at": _iso_from_epoch(item.get("created_at")),
+                "ended_at": _iso_from_epoch(item.get("updated_at")),
+                "archived": True,
+                "raw_path": real,
+                "raw_mtime": st.st_mtime,
+                "raw_size": st.st_size,
+            }
+            upsert_session(con, session["session_key"], session, turns)
+            indexed += 1
+        # ChatGPT export format
+        elif "mapping" in item and runtime in ("auto", "chatgpt"):
+            cid = str(item.get("id") or item.get("conversation_id") or f"chatgpt-{indexed}")
+            mapping = item.get("mapping") or {}
+            # Walk active linear chain from current_node back to root
+            chain = []
+            cur = item.get("current_node")
+            seen = set()
+            while cur and cur in mapping and cur not in seen:
+                seen.add(cur)
+                chain.append(mapping[cur])
+                cur = mapping[cur].get("parent")
+            chain.reverse()
+            turns = []
+            for node in chain:
+                msg = node.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                author = (msg.get("author") or {}).get("role")
+                if author not in ("user", "assistant"):
+                    continue
+                parts = (msg.get("content") or {}).get("parts") or []
+                text = "\n\n".join(p for p in parts if isinstance(p, str)).strip()
+                if not text:
+                    continue
+                turns.append({
+                    "role": author,
+                    "origin": "human" if author == "user" else "assistant",
+                    "timestamp": _iso_from_epoch(msg.get("create_time")),
+                    "text": _strip_b64(text),
+                    "raw_path": real,
+                })
+            session = {
+                "session_key": f"chatgpt:{cid}",
+                "runtime": "chatgpt",
+                "session_id": cid,
+                "parent_id": None,
+                "is_subagent": False,
+                "title": (item.get("title") or cid).strip(),
+                "project": project,
+                "cwd": "",
+                "git_branch": "",
+                "model": "",
+                "started_at": _iso_from_epoch(item.get("create_time")),
+                "ended_at": _iso_from_epoch(item.get("update_time")),
+                "archived": True,
+                "raw_path": real,
+                "raw_mtime": st.st_mtime,
+                "raw_size": st.st_size,
+            }
+            upsert_session(con, session["session_key"], session, turns)
+            indexed += 1
+    con.commit()
+    return indexed
+
+
+# ---- Commands ---------------------------------------------------------------
+
+
+def cmd_update(args):
+    con = open_db(args.db)
+    try:
+        rt = args.runtime
+        summary = {}
+        if rt in ("all", "codex"):
+            summary["codex"] = ingest_codex_sqlite(con, force=args.force)
+        if rt in ("all", "antigravity"):
+            summary["antigravity"] = ingest_antigravity(con, force=args.force)
+        if rt in ("all", "opencode"):
+            summary["opencode"] = ingest_opencode(con, force=args.force)
+        if rt in ("all", "claude"):
+            desktop_meta = load_claude_desktop_meta()
+            indexed = skipped = dataless = 0
+            for item in discover_claude_files():
+                if item["dataless"]:
+                    dataless += 1
+                    continue
+                if not args.force and _source_current(con, item["source_key"], item["mtime"], item["size"]):
+                    skipped += 1
+                    continue
+                try:
+                    session, turns = parse_claude_jsonl(
+                        item["path"],
+                        desktop_meta,
+                        is_subagent=item["is_subagent"],
+                        parent_id=item["parent_id"],
+                        project_hint=item["project_dir"],
+                    )
+                    upsert_session(con, item["source_key"], session, turns)
+                    indexed += 1
+                except Exception as exc:
+                    sys.stderr.write(f"warn: claude {item['path']}: {exc}\n")
+            con.commit()
+            summary["claude_local"] = {"indexed": indexed, "skipped": skipped, "dataless_pending": dataless}
+        if rt in ("all", "samples") and LOCAL_MD_SAMPLES.is_dir():
+            indexed = skipped = 0
+            for p in sorted(LOCAL_MD_SAMPLES.glob("*.md")):
+                if is_dataless(p):
+                    continue
+                st = safe_lstat(p)
+                skey = f"markdown:{p.parent.name}/{p.stem}"
+                if st and not args.force and _source_current(con, skey, st.st_mtime, st.st_size):
+                    skipped += 1
+                    continue
+                session, turns = parse_markdown_transcript(p, project="samples")
+                upsert_session(con, skey, session, turns)
+                indexed += 1
+            con.commit()
+            summary["samples"] = {"indexed": indexed, "skipped": skipped}
+    finally:
+        con.close()
+
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        for k, v in summary.items():
+            print(f"{k:14s} {v}")
+    return 0
+
+
+def index_single_file(path, runtime, db_path=DEFAULT_DB, *, raw_path_override=None):
+    """Public entry point called by transcript_offload.py before moving/evicting a file."""
+    if is_dataless(path):
+        return False
+    con = open_db(db_path)
+    try:
+        p = Path(path)
+        if runtime == "claude":
+            if not p.name.endswith(".jsonl"):
+                return False
+            desktop_meta = load_claude_desktop_meta()
+            parts = p.parts
+            is_sub = "subagents" in parts
+            parent_id = None
+            project_dir = ""
+            for i, part in enumerate(parts):
+                if part == "projects" and i + 1 < len(parts):
+                    project_dir = parts[i + 1]
+                if is_sub and UUID_RE.fullmatch(part):
+                    parent_id = part
+            session, turns = parse_claude_jsonl(
+                str(p), desktop_meta, is_subagent=is_sub, parent_id=parent_id, project_hint=project_dir
+            )
+        elif runtime == "codex":
+            if not (p.name.endswith(".jsonl") or p.name.endswith(".jsonl.zst")):
+                return False
+            session, turns = parse_codex_rollout(str(p))
+        elif runtime == "antigravity":
+            if p.name not in ("transcript_full.jsonl", "transcript.jsonl"):
+                return False
+            session, turns = parse_antigravity_jsonl(str(p))
+        else:
+            return False
+        if raw_path_override:
+            session["raw_path"] = str(raw_path_override)
+            session["archived"] = True
+            for t in turns:
+                t["raw_path"] = str(raw_path_override)
+        upsert_session(con, session["session_key"], session, turns)
+        con.commit()
+        return True
+    finally:
+        con.close()
+
+
+def cmd_index_file(args):
+    ok = index_single_file(args.path, args.runtime, db_path=args.db)
+    print("indexed" if ok else "skipped")
+    return 0
+
+
+def _brctl_evict_batch(paths):
+    """Evict a list of paths; return list of paths still non-dataless."""
+    still_local = []
+    for p in paths:
+        try:
+            subprocess.run(["brctl", "evict", str(p)], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    for p in paths:
+        st = safe_lstat(p)
+        if st and not (st.st_flags & SF_DATALESS):
+            still_local.append(p)
+    return still_local
+
+
+def cmd_backfill_icloud(args):
+    """Safe batched brctl download -> index -> brctl evict sweep for dataless iCloud transcripts."""
+    con = open_db(args.db)
+    try:
+        desktop_meta = load_claude_desktop_meta()
+        queue = []
+
+        if args.runtime in ("all", "claude"):
+            for item in discover_claude_files():
+                if not args.force and _source_current(con, item["source_key"], item["mtime"], item["size"]):
+                    continue
+                if item["dataless"]:
+                    queue.append({"kind": "claude", **item})
+
+        if args.runtime in ("all", "antigravity"):
+            agy_root = AGENT_TRANSCRIPTS / "antigravity" / "brain"
+            if agy_root.is_dir():
+                for conv_dir in sorted(agy_root.iterdir()):
+                    if not conv_dir.is_dir() or not UUID_RE.fullmatch(conv_dir.name):
+                        continue
+                    cid = conv_dir.name
+                    cand = conv_dir / ".system_generated" / "logs" / "transcript_full.jsonl"
+                    if not cand.exists():
+                        cand = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
+                    if not cand.exists():
+                        continue
+                    st = safe_lstat(cand)
+                    if not st or not (st.st_flags & SF_DATALESS):
+                        continue
+                    skey = f"antigravity:{cid}"
+                    row = con.execute(
+                        "SELECT raw_path, raw_size FROM sources WHERE source_key = ?", (skey,)
+                    ).fetchone()
+                    if not args.force and row and row["raw_path"].endswith(".jsonl") and row["raw_size"] == st.st_size:
+                        continue
+                    queue.append({
+                        "kind": "antigravity",
+                        "source_key": skey,
+                        "conv_id": cid,
+                        "path": str(cand),
+                        "real_path": os.path.realpath(cand),
+                        "mtime": st.st_mtime,
+                        "size": st.st_size,
+                    })
+
+        if args.runtime in ("all", "maychats"):
+            for d in MAY_CHAT_DIRS:
+                if not d.is_dir():
+                    continue
+                for p in sorted(d.glob("*.md")):
+                    st = safe_lstat(p)
+                    if not st:
+                        continue
+                    skey = f"markdown:{d.name}/{p.stem}"
+                    if not args.force and _source_current(con, skey, st.st_mtime, st.st_size):
+                        continue
+                    queue.append({
+                        "kind": "markdown",
+                        "source_key": skey,
+                        "project": d.name,
+                        "path": str(p),
+                        "real_path": os.path.realpath(p),
+                        "mtime": st.st_mtime,
+                        "size": st.st_size,
+                    })
+
+        # Sort smallest first so progress is rapid and huge files run in tiny batches.
+        queue.sort(key=lambda x: x["size"])
+        total_bytes = sum(x["size"] for x in queue)
+        print(
+            f"Backfill queue: {len(queue)} dataless file(s), "
+            f"{total_bytes / (1024**3):.2f} GiB logical | free disk: {free_disk_gib():.1f} GiB"
+        )
+        if args.dry_run or not queue:
+            return 0
+
+        # Load Antigravity summaries once if needed
+        agy_summaries = {}
+        if any(x["kind"] == "antigravity" for x in queue):
+            adb = ANTIGRAVITY_DIR / "conversation_summaries.db"
+            if adb.is_file():
+                acon = sqlite3.connect(f"file:{adb}?mode=ro", uri=True, timeout=5.0)
+                acon.row_factory = sqlite3.Row
+                try:
+                    for r in acon.execute(
+                        "SELECT conversation_id, title, workspace_uris, last_modified_time, "
+                        "last_user_input_time, parent_conversation_id, nesting_depth FROM conversation_summaries"
+                    ):
+                        d = dict(r)
+                        d["archived"] = True
+                        agy_summaries[r["conversation_id"]] = d
+                finally:
+                    acon.close()
+
+        # Partition into batches bounded by BOTH file count and total MB
+        max_batch_bytes = int(args.max_batch_mb * 1024 * 1024)
+        batches = []
+        cur_batch, cur_bytes = [], 0
+        for item in queue:
+            if cur_batch and (
+                len(cur_batch) >= args.batch_size or cur_bytes + item["size"] > max_batch_bytes
+            ):
+                batches.append(cur_batch)
+                cur_batch, cur_bytes = [], 0
+            cur_batch.append(item)
+            cur_bytes += item["size"]
+        if cur_batch:
+            batches.append(cur_batch)
+
+        if args.max_batches and args.max_batches > 0:
+            batches = batches[: args.max_batches]
+
+        total_indexed = total_failed = 0
+        stubborn = []
+        t0 = time.time()
+
+        for bidx, batch in enumerate(batches, 1):
+            free_gb = free_disk_gib()
+            if free_gb < args.min_free_gb:
+                sys.stderr.write(
+                    f"STOPPING: free disk {free_gb:.1f} GiB < safety floor {args.min_free_gb:.1f} GiB.\n"
+                )
+                break
+
+            batch_mb = sum(x["size"] for x in batch) / (1024 * 1024)
+            # 1. Trigger brctl download on dataless items
+            to_wait = []
+            for item in batch:
+                rp = item["real_path"]
+                if is_dataless(rp):
+                    subprocess.run(["brctl", "download", rp], capture_output=True)
+                    to_wait.append(rp)
+
+            # 2. Poll until hydrated (bounded timeout)
+            deadline = time.time() + max(60.0, batch_mb * 1.5)
+            while to_wait and time.time() < deadline:
+                to_wait = [rp for rp in to_wait if is_dataless(rp)]
+                if to_wait:
+                    time.sleep(0.5)
+
+            # 3. Parse and index hydrated files
+            hydrated_paths = []
+            b_indexed = 0
+            for item in batch:
+                rp = item["real_path"]
+                if is_dataless(rp):
+                    total_failed += 1
+                    continue
+                hydrated_paths.append(rp)
+                try:
+                    if item["kind"] == "claude":
+                        session, turns = parse_claude_jsonl(
+                            item["path"],
+                            desktop_meta,
+                            is_subagent=item["is_subagent"],
+                            parent_id=item["parent_id"],
+                            project_hint=item["project_dir"],
+                        )
+                    elif item["kind"] == "antigravity":
+                        session, turns = parse_antigravity_jsonl(
+                            item["path"],
+                            conv_id=item["conv_id"],
+                            summary_meta=agy_summaries.get(item["conv_id"]),
+                        )
+                    else:
+                        session, turns = parse_markdown_transcript(
+                            item["path"], project=item.get("project", "archive")
+                        )
+                    upsert_session(con, item["source_key"], session, turns)
+                    b_indexed += 1
+                except Exception as exc:
+                    total_failed += 1
+                    sys.stderr.write(f"  err indexing {rp}: {exc}\n")
+            con.commit()
+            total_indexed += b_indexed
+
+            # 4. Evict everything we hydrated in this batch
+            still = _brctl_evict_batch(hydrated_paths)
+            stubborn.extend(still)
+
+            elapsed = time.time() - t0
+            print(
+                f"batch {bidx:3d}/{len(batches)} | indexed {b_indexed:2d}/{len(batch):2d} "
+                f"({batch_mb:5.1f} MB) | total={total_indexed} | still_local={len(still)} "
+                f"| free={free_disk_gib():.1f} GiB | {elapsed:.0f}s",
+                flush=True,
+            )
+
+        # Second evict pass for the ~3% stubborn files
+        if stubborn:
+            time.sleep(2.0)
+            still2 = _brctl_evict_batch(list(dict.fromkeys(stubborn)))
+            print(
+                f"Second evict pass: {len(stubborn) - len(still2)}/{len(stubborn)} evicted; "
+                f"{len(still2)} still local (hourly offload agent will finish them)."
+            )
+
+        print(
+            f"Backfill done: indexed={total_indexed}, skipped_or_failed={total_failed}, "
+            f"elapsed={time.time() - t0:.1f}s, free={free_disk_gib():.1f} GiB"
+        )
+        return 0
+    finally:
+        con.close()
+
+
+def cmd_import_export(args):
+    con = open_db(args.db)
+    try:
+        p = Path(args.path)
+        count = 0
+        if p.is_dir():
+            for md in sorted(p.rglob("*.md")):
+                if is_dataless(md):
+                    sys.stderr.write(f"skip dataless (download first): {md}\n")
+                    continue
+                session, turns = parse_markdown_transcript(md, project=args.project or p.name)
+                upsert_session(con, session["session_key"], session, turns)
+                count += 1
+            con.commit()
+        elif p.suffix.lower() == ".md":
+            session, turns = parse_markdown_transcript(p, project=args.project or p.parent.name)
+            upsert_session(con, session["session_key"], session, turns)
+            con.commit()
+            count = 1
+        elif p.suffix.lower() == ".json":
+            count = import_web_json(con, p, runtime=args.runtime, project=args.project or "web")
+        else:
+            sys.stderr.write(f"Unsupported export path: {p}\n")
+            return 2
+        print(f"Imported {count} conversation(s) from {p}")
+        return 0
+    finally:
+        con.close()
+
+
+def _prepare_fts_query(raw):
+    """Allow power-user FTS5 syntax while falling back to safe quoted tokens on syntax errors."""
+    q = (raw or "").strip()
+    return q
+
+
+def _escape_fts_query(raw):
+    tokens = re.findall(r"[A-Za-z0-9_]+", raw or "")
+    return " ".join(f'"{t}"' for t in tokens)
+
+
+def cmd_search(args):
+    if not Path(args.db).is_file():
+        sys.stderr.write(f"Index not found at {args.db}. Run 'transcript-index update' first.\n")
+        return 1
+    con = open_db(args.db)
+    try:
+        where = []
+        params = []
+        if args.runtime:
+            where.append("s.runtime = ?")
+            params.append(args.runtime)
+        if args.project:
+            where.append("lower(s.project) LIKE lower(?)")
+            params.append(f"%{args.project}%")
+        if args.role:
+            where.append("t.role = ?")
+            params.append(args.role)
+        if args.origin:
+            where.append("t.origin = ?")
+            params.append(args.origin)
+        if args.human_only:
+            where.append("t.role = 'user' AND t.origin IN ('human', 'queue_op', 'attachment')")
+        if args.no_subagents:
+            where.append("s.is_subagent = 0")
+        if args.no_tools:
+            where.append("t.role <> 'tool_summary'")
+        if args.since:
+            where.append("COALESCE(t.timestamp, s.started_at) >= ?")
+            params.append(args.since)
+        if args.until:
+            where.append("COALESCE(t.timestamp, s.ended_at) <= ?")
+            params.append(args.until + "T99")
+
+        extra_where = (" AND " + " AND ".join(where)) if where else ""
+        sql = f"""
+            SELECT
+                s.session_key,
+                s.runtime,
+                s.project,
+                s.title,
+                s.is_subagent,
+                t.seq,
+                t.role,
+                t.origin,
+                COALESCE(t.timestamp, s.started_at, '') AS ts,
+                t.byte_offset,
+                t.raw_path,
+                (bm25(turns_fts) * CASE WHEN t.role = 'tool_summary' THEN 0.45 ELSE 1.0 END) AS rank,
+                snippet(turns_fts, 0, '[', ']', ' … ', 28) AS snip
+              FROM turns_fts
+              JOIN turns t ON t.id = turns_fts.rowid
+              JOIN sessions s ON s.session_key = t.session_key
+             WHERE turns_fts MATCH ?
+               {extra_where}
+             ORDER BY {('ts DESC' if args.sort == 'newest' else 'ts ASC' if args.sort == 'oldest' else 'rank ASC')}
+             LIMIT ?
+        """
+        q = _prepare_fts_query(args.query)
+        t0 = time.time()
+        try:
+            rows = con.execute(sql, [q] + params + [args.limit]).fetchall()
+        except sqlite3.OperationalError:
+            safe_q = _escape_fts_query(args.query)
+            if not safe_q:
+                return 0
+            rows = con.execute(sql, [safe_q] + params + [args.limit]).fetchall()
+        ms = (time.time() - t0) * 1000.0
+
+        if args.json:
+            print(json.dumps([dict(r) for r in rows], indent=2))
+            return 0
+
+        if not rows:
+            print(f"No matches for {args.query!r} ({ms:.1f} ms)")
+            return 1
+
+        print(f"{len(rows)} match(es) for {args.query!r} ({ms:.1f} ms):\n")
+        for r in rows:
+            date = (r["ts"] or "")[:16].replace("T", " ")
+            proj = r["project"] or "-"
+            title = _trunc(r["title"] or r["session_key"], 60)
+            sub = " [sub]" if r["is_subagent"] else ""
+            off = f" @{r['byte_offset']}" if r["byte_offset"] is not None else ""
+            print(
+                f"{date:16s}  {r['runtime']:11s}  {proj:18s}  {title}{sub}"
+            )
+            print(
+                f"  [{r['role']}/{r['origin']}]  {r['session_key']}  #{r['seq']}{off}"
+            )
+            print(f"  {r['snip'].replace(chr(10), ' ')}\n")
+        return 0
+    finally:
+        con.close()
+
+
+def _resolve_session(con, key_or_id):
+    row = con.execute(
+        "SELECT * FROM sessions WHERE session_key = ? OR session_id = ?",
+        (key_or_id, key_or_id),
+    ).fetchone()
+    if row:
+        return row
+    rows = con.execute(
+        "SELECT * FROM sessions WHERE session_key LIKE ? OR session_id LIKE ? LIMIT 10",
+        (f"%{key_or_id}%", f"{key_or_id}%"),
+    ).fetchall()
+    if len(rows) == 1:
+        return rows[0]
+    if len(rows) > 1:
+        sys.stderr.write(f"Ambiguous session {key_or_id!r} ({len(rows)} matches):\n")
+        for r in rows:
+            sys.stderr.write(f"  {r['session_key']}  {r['title']}\n")
+        return None
+    sys.stderr.write(f"Session not found in index: {key_or_id!r}\n")
+    return None
+
+
+def cmd_show(args):
+    con = open_db(args.db)
+    try:
+        sess = _resolve_session(con, args.session)
+        if not sess:
+            return 1
+        where = ["session_key = ?"]
+        params = [sess["session_key"]]
+        if args.around is not None:
+            where.append("seq BETWEEN ? AND ?")
+            params.extend([max(1, args.around - args.context), args.around + args.context])
+        if args.human_only:
+            where.append("role = 'user' AND origin IN ('human', 'queue_op', 'attachment')")
+        if args.no_tools:
+            where.append("role <> 'tool_summary'")
+        sql = f"SELECT * FROM turns WHERE {' AND '.join(where)} ORDER BY seq ASC LIMIT ?"
+        rows = con.execute(sql, params + [args.limit]).fetchall()
+
+        if args.json:
+            print(json.dumps({"session": dict(sess), "turns": [dict(r) for r in rows]}, indent=2))
+            return 0
+
+        print(f"# {sess['title']} ({sess['session_key']})")
+        print(
+            f"runtime={sess['runtime']}  project={sess['project']}  "
+            f"dates={sess['started_at']}..{sess['ended_at']}  turns={sess['turn_count']}"
+        )
+        print(f"raw={sess['raw_path']}\n")
+        for r in rows:
+            ts = (r["ts"] if "ts" in r.keys() else r["timestamp"]) or ""
+            off = f" @{r['byte_offset']}" if r["byte_offset"] is not None else ""
+            print(f"--- #{r['seq']} [{r['role']}/{r['origin']}] {ts[:19]}{off} ---")
+            print(r["text"])
+            print()
+        return 0
+    finally:
+        con.close()
+
+
+def cmd_drilldown(args):
+    """Safely read raw JSONL around one byte offset (hydrating only 1 file + auto-evicting)."""
+    con = open_db(args.db)
+    try:
+        sess = _resolve_session(con, args.session)
+        if not sess:
+            return 1
+        raw_path = sess["raw_path"]
+        offset = args.offset
+        if args.seq is not None:
+            trow = con.execute(
+                "SELECT raw_path, byte_offset FROM turns WHERE session_key = ? AND seq = ?",
+                (sess["session_key"], args.seq),
+            ).fetchone()
+            if trow:
+                raw_path = trow["raw_path"] or raw_path
+                if offset is None:
+                    offset = trow["byte_offset"]
+    finally:
+        con.close()
+
+    if not raw_path or not os.path.exists(raw_path):
+        sys.stderr.write(f"Raw file unavailable: {raw_path}\n")
+        return 1
+    real = os.path.realpath(raw_path)
+    was_dataless = is_dataless(real)
+    if was_dataless and not args.allow_icloud:
+        sys.stderr.write(
+            f"Raw file is dataless in iCloud: {real}\n"
+            "Re-run with --allow-icloud to hydrate ONLY this single file, read it, and immediately re-evict it.\n"
+        )
+        return 2
+    try:
+        if was_dataless:
+            subprocess.run(["brctl", "download", real], capture_output=True)
+            deadline = time.time() + 120
+            while is_dataless(real) and time.time() < deadline:
+                time.sleep(0.3)
+        start = max(0, (offset or 0) - args.before)
+        with open(real, "rb") as fh:
+            fh.seek(start)
+            chunk = fh.read(args.before + args.bytes)
+        text = _strip_b64(chunk.decode("utf-8", errors="replace"))
+        sys.stdout.write(text)
+        if not text.endswith("\n"):
+            sys.stdout.write("\n")
+        return 0
+    finally:
+        if was_dataless:
+            _brctl_evict_batch([real])
+
+
+def cmd_stats(args):
+    if not Path(args.db).is_file():
+        print(f"No index database yet at {args.db}")
+        return 0
+    con = open_db(args.db)
+    try:
+        db_bytes = os.path.getsize(args.db)
+        rows = con.execute(
+            """
+            SELECT runtime,
+                   COUNT(*) AS sessions,
+                   SUM(is_subagent) AS subagents,
+                   SUM(turn_count) AS turns,
+                   SUM(user_chars) AS user_chars,
+                   SUM(assistant_chars) AS asst_chars,
+                   MIN(started_at) AS min_date,
+                   MAX(ended_at) AS max_date
+              FROM sessions
+             GROUP BY runtime
+             ORDER BY sessions DESC
+            """
+        ).fetchall()
+        total_turns = con.execute("SELECT COUNT(*) FROM turns").fetchone()[0]
+        total_sessions = con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    finally:
+        con.close()
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "db_path": str(args.db),
+                    "db_bytes": db_bytes,
+                    "total_sessions": total_sessions,
+                    "total_turns": total_turns,
+                    "by_runtime": [dict(r) for r in rows],
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    print(
+        f"Index DB: {args.db} ({db_bytes / (1024*1024):.1f} MiB) | "
+        f"{total_sessions:,} sessions, {total_turns:,} turns\n"
+    )
+    print(f"{'RUNTIME':12s} {'SESSIONS':>9s} {'SUBS':>6s} {'TURNS':>9s} {'DIALOGUE':>10s}  DATE RANGE")
+    for r in rows:
+        dlg_mb = ((r["user_chars"] or 0) + (r["asst_chars"] or 0)) / (1024 * 1024)
+        dmin = (r["min_date"] or "")[:10]
+        dmax = (r["max_date"] or "")[:10]
+        print(
+            f"{r['runtime']:12s} {r['sessions']:9,d} {(r['subagents'] or 0):6,d} "
+            f"{(r['turns'] or 0):9,d} {dlg_mb:8.2f} MB  {dmin} .. {dmax}"
+        )
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="transcript-index",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument("--db", default=str(DEFAULT_DB), help=f"SQLite index path (default: {DEFAULT_DB})")
+    sub = ap.add_subparsers(dest="cmd")
+
+    p_search = sub.add_parser("search", help="fast FTS5 search across all indexed transcripts")
+    p_search.add_argument("query", help="search query (FTS5 syntax or plain words)")
+    p_search.add_argument("--runtime", choices=["claude", "codex", "antigravity", "opencode", "markdown", "claude_web", "chatgpt"])
+    p_search.add_argument("--project", help="filter by project name substring")
+    p_search.add_argument("--role", choices=["user", "assistant", "tool_summary"])
+    p_search.add_argument("--origin", choices=["human", "queue_op", "attachment", "wrap_up_button", "agent_brief", "relay", "assistant", "tool"])
+    p_search.add_argument("--human-only", action="store_true", help="only Derek's typed prompts (excludes wrap-up clicks, relays, agent briefs, assistant, tools)")
+    p_search.add_argument("--no-subagents", action="store_true", help="exclude subagent sessions")
+    p_search.add_argument("--no-tools", action="store_true", help="exclude tool_summary turns")
+    p_search.add_argument("--since", help="YYYY-MM-DD lower bound")
+    p_search.add_argument("--until", help="YYYY-MM-DD upper bound")
+    p_search.add_argument("--sort", choices=["rank", "newest", "oldest"], default="rank")
+    p_search.add_argument("-n", "--limit", type=int, default=20)
+    p_search.add_argument("--json", action="store_true")
+    p_search.set_defaults(func=cmd_search)
+
+    p_show = sub.add_parser("show", help="read indexed turns of one session locally (0 iCloud I/O)")
+    p_show.add_argument("session", help="session_key (e.g. claude:<uuid>) or unique id/prefix")
+    p_show.add_argument("--around", type=int, help="center around turn #seq")
+    p_show.add_argument("--context", type=int, default=5, help="turns before/after --around (default 5)")
+    p_show.add_argument("--human-only", action="store_true")
+    p_show.add_argument("--no-tools", action="store_true")
+    p_show.add_argument("-n", "--limit", type=int, default=80)
+    p_show.add_argument("--json", action="store_true")
+    p_show.set_defaults(func=cmd_show)
+
+    p_drill = sub.add_parser("drilldown", help="inspect raw JSONL around a turn/offset (hydrates 1 file + auto-evicts)")
+    p_drill.add_argument("session", help="session_key or id")
+    p_drill.add_argument("--seq", type=int, help="turn sequence number from search/show")
+    p_drill.add_argument("--offset", type=int, help="explicit byte offset")
+    p_drill.add_argument("--before", type=int, default=0, help="bytes before offset to read")
+    p_drill.add_argument("--bytes", type=int, default=32768, help="bytes to read from offset (default 32768)")
+    p_drill.add_argument("--allow-icloud", action="store_true", help="hydrate this 1 dataless file and immediately re-evict")
+    p_drill.set_defaults(func=cmd_drilldown)
+
+    p_upd = sub.add_parser("update", help="incremental local-only index sync (never downloads iCloud files)")
+    p_upd.add_argument("--runtime", choices=["all", "claude", "codex", "antigravity", "opencode", "samples"], default="all")
+    p_upd.add_argument("--force", action="store_true")
+    p_upd.add_argument("--json", action="store_true")
+    p_upd.set_defaults(func=cmd_update)
+
+    p_idx = sub.add_parser("index-file", help="index one already-local transcript file (used by transcript_offload.py)")
+    p_idx.add_argument("--runtime", required=True, choices=["claude", "codex", "antigravity"])
+    p_idx.add_argument("path")
+    p_idx.set_defaults(func=cmd_index_file)
+
+    p_bf = sub.add_parser("backfill-icloud", help="safe batched brctl download -> index -> brctl evict for dataless files")
+    p_bf.add_argument("--runtime", choices=["all", "claude", "antigravity", "maychats"], default="all")
+    p_bf.add_argument("--batch-size", type=int, default=30, help="max files per batch (default 30)")
+    p_bf.add_argument("--max-batch-mb", type=float, default=250.0, help="max logical MB per batch (default 250)")
+    p_bf.add_argument("--min-free-gb", type=float, default=20.0, help="abort if local free disk falls below this GiB (default 20)")
+    p_bf.add_argument("--max-batches", type=int, default=0, help="stop after N batches (0 = all)")
+    p_bf.add_argument("--force", action="store_true")
+    p_bf.add_argument("--dry-run", action="store_true")
+    p_bf.set_defaults(func=cmd_backfill_icloud)
+
+    p_imp = sub.add_parser("import-export", help="import claude.ai / ChatGPT JSON or Markdown chat exports")
+    p_imp.add_argument("path", help="path to .json export, .md file, or directory of .md files")
+    p_imp.add_argument("--runtime", choices=["auto", "claude_web", "chatgpt", "markdown"], default="auto")
+    p_imp.add_argument("--project", default="", help="project label (default: web or folder name)")
+    p_imp.set_defaults(func=cmd_import_export)
+
+    p_st = sub.add_parser("stats", help="show index size, session counts, and date coverage")
+    p_st.add_argument("--json", action="store_true")
+    p_st.set_defaults(func=cmd_stats)
+
+    args = ap.parse_args(argv)
+    if not args.cmd:
+        ap.print_help()
+        return 0
+    return args.func(args) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
