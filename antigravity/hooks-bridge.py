@@ -367,7 +367,7 @@ def last_user_step_key(transcript_path, conv_id=""):
 def write_claude_transcript(ctx, text):
     os.makedirs(os.path.dirname(ctx["transcript"]), exist_ok=True)
     # Stamp current UTC time, not PLANNER_RESPONSE.created_at (which is when the step started
-    # before thinking/generation and looks stale to _last_assistant_text.py's 5s freshness check).
+    # before thinking/generation and looks stale to Stop hooks checking transcript freshness).
     record = {"type": "assistant", "timestamp": datetime.now(timezone.utc).isoformat(),
               "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
     with open(ctx["transcript"], "w") as fh:
