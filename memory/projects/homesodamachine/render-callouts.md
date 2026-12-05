@@ -9,4 +9,4 @@ A sandbox concept's payload lives outside `hardware/`, so `hsm render` needs bot
 
 For callouts in his words: `--json` reports `camera.view_proj`, sixteen numbers, column-major, with `width` and `height`. A world point p maps to `clip = M·[p,1]`, then `px = (clip.x/clip.w·0.5+0.5)·W`, `py = (1 − (clip.y/clip.w·0.5+0.5))·H`. It holds for `--view top` with `--span` too. This Mac has no PIL; `magick` (/opt/homebrew/bin) draws the leader lines, boxes and text. On 2026-11-28 a script did this for six views of the reservoir stands concept (`.cache/runs/reservoir-reed-rib-2026-11-28/views.py`, which a cache sweep can remove). It is a one-off; Derek has been told and has not said whether it joins the repo.
 
-From a zsh Claude shell, put the render calls in a bash script: `$VAR` holding a command is not split. Related: [[shell-find-grep-are-wrappers]], [[inline-mockups-in-claude-desktop]].
+From a zsh Claude shell, put the render calls in a bash script: `$VAR` holding a command is not split. Related: [[shell-find-grep-are-wrappers]].

@@ -17,4 +17,4 @@ As of 2026-12-04, Xcode 27.2 is installed on this Mac with both **iOS 27.2 (`24B
 - **Swift Testing suite**: `xcodebuild -project ios/SodaMachine/SodaMachine.xcodeproj -scheme SodaMachine -destination "platform=iOS Simulator,id=D1F3C536-09B9-41B5-9979-45D514A1E6FF" -derivedDataPath <scratch>/dd CODE_SIGNING_ALLOWED=NO test` runs `SodaMachineTests` on iPhone Duo.
 - **iOS 27.2 `ArrangementView(.split)` behavior**: works at viewport root (`FirstRunView`, `ImageCropView`), but when placed inside an unbounded `ScrollView` its secondary region renders on top of its primary region.
 
-Related: [[usb-boards-on-this-mac]], [[web-research-routes]], [[apple-appstoreconnect-api]]
+Related: [[usb-boards-on-this-mac]], [[apple-appstoreconnect-api]]

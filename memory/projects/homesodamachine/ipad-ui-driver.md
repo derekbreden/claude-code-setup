@@ -8,7 +8,7 @@ metadata:
   modified: 2026-10-28T02:14:45.100Z
 ---
 
-Derek left an iPad for app testing on 2026-10-27 (iPad, iPadOS 26.6.1, UDID `00008103-0014649E3CF1001E`, UI Automation on in Developer settings, Auto-Lock Never). The app was driven end to end against the bench with a throwaway XCUITest project in the session scratchpad — gone after a reboot ([[scratchpad-wiped-on-reboot]]), so rebuild it from this if needed:
+Derek left an iPad for app testing on 2026-10-27 (iPad, iPadOS 26.6.1, UDID `00008103-0014649E3CF1001E`, UI Automation on in Developer settings, Auto-Lock Never). The app was driven end to end against the bench with a throwaway XCUITest project in the session scratchpad — gone after a reboot ([[disk-on-this-mac]]), so rebuild it from this if needed:
 
 - xcodegen project with two targets: the app built from `ios/SodaMachine/SodaMachine` (same bundle id, team, Swift 6 MainActor settings, its own Info.plist properties) and a `bundle.ui-testing` target at SWIFT_VERSION 5.0. One test reads `STEPS` from the environment; xcodebuild only passes it through as `TEST_RUNNER_STEPS` in the shell env, not as a build setting. Verbs used: launch, attach, tap/tapany (searching the app, then `com.apple.springboard`), tapxy, waitfor, wait, type, shot, tree, slide, toggle, and `say:<cmd>`, which a Mac-side watcher of the xcodebuild log writes into the main board console logger's `.cmd` file.
 - `test-without-building` reinstalls the test project's OWN copy of the app every run. After any app source change run `build-for-testing` again, or a `devicectl install` of the real build is silently overwritten.

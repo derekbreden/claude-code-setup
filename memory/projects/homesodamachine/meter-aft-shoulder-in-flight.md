@@ -31,4 +31,4 @@ Three hours later his handoff to Codex ("Prepare and start back top print", roll
 
 **State at 23:40 on 2026-11-19.** The committed source supports only the shoulder's open west edge, and that support's foot stands on the Pisco receiver's underside. Derek, to "Codex agents handoff" at 23:20: "no special avoidance of fitted surfaces is necessary". Since 16d933f02 the review's no-support zones are the catch pockets only, so that foot passes and a tree under a catch still counts. No print has tried any support at this shoulder.
 
-A `Derek:` trailer carries his answer without the question it answered, and the question on his screen may not be the one he was answering. Related: [[tracing-provenance-in-transcripts]].
+A `Derek:` trailer carries his answer without the question it answered, and the question on his screen may not be the one he was answering.

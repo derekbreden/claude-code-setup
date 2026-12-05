@@ -12,5 +12,3 @@ Claude in Chrome acts on whichever browser is connected. When Chrome is not runn
 
 - Check `list_connected_browsers` before acting and confirm `osPlatform: macOS` / `onThisComputer: true`. If needed, call `select_browser` with the Mac browser's `deviceId` (after Derek starts Chrome on the Mac, it can take a few minutes to appear).
 - Avoid `switch_browser`: it sends a connect prompt to every Chrome with the extension, including the work laptop.
-
-Related: [[web-research-routes]].

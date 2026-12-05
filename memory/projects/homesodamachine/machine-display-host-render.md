@@ -15,6 +15,6 @@ On 2026-11-12 a session built a host renderer for the machine display (`firmware
 - The animation frames decoded from `brand/display-animation.png` were byte-identical to `.pio/build/esp32s3_front/art.bin`. The No water render matched the bench camera's photograph to within a pixel, line breaks included.
 - Font arithmetic from the font tables is not a substitute: two attempts (one by hand, one by a review agent) each predicted the welcome's step one line long or short. The render was right.
 
-Related: [[bench-console-sessions]], [[viewer-geometry-probes]].
+Related: [[bench-console-sessions]].
 
 Index line before its 2026-11-13 trim: the machine display's LVGL screens render on this Mac as the panel draws them (No water within 1 px of the camera's photo); built 2026-11-12 in a scratchpad only, how to rebuild it; font arithmetic missed by a line twice

@@ -16,6 +16,6 @@ A third cause of the widened answer (2026-11-21): the file is compiled into a pr
 
 The post-commit hook and `hsm-print-build` both run `tools/hsm/target/release/hsm-publish` when it exists, and fall back to the `~/.local/bin/hsm-publish` launcher. `hsm-print-build` looks beside its own executable first, but each installed tool sits alone in `~/.local/lib/hsm/tools/<sha256>/`. So a publisher change is live once `tools/run -- cargo build --release --locked -j 2 --manifest-path tools/hsm/Cargo.toml -p hsm-publication --bins` finishes. `~/.local/bin/hsm-run --install-tools "$PWD" tools/hsm/target/release/<name>` installs a built tool and repoints its launcher; the earlier artifact stays in its own folder.
 
-Related: [[byte-identity-comparisons]], [[publish-lock-can-be-held]].
+Related: [[publish-lock-can-be-held]].
 
 Index line before its 2026-11-13 trim: `hsm-build-plan affected --path` lists the producers an edit reruns; which hsm-publish the hook runs; `hsm-run --install-tools` repoints a launcher (2026-11-11)

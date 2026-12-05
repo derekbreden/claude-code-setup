@@ -14,4 +14,4 @@ OpenCode 2.4.2's server answers `opencode-cli api model.list` with one record pe
 
 **How to apply:** pipe `model.list` (or any provider/model/config endpoint) straight into a filter that prints only `providerID`, `id` and the variant ids (`[v["id"] for v in r["variants"]]`). Never write the reply to a file and never print a record or its `settings`. The same goes for `opencode debug config` and any resolved-config dump.
 
-Related: [[harness-eval-rig]], [[opencode-desktop-patched]].
+Related: [[opencode-desktop-patched]].

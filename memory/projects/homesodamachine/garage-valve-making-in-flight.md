@@ -90,4 +90,4 @@ Claude's reasoning, not his decision:
 
 **Found on the way.** His dictation writes the Beduan valves as "bedroom valves". `echo "solid: <name>" | hsm-pick link <model.step>` writes a `?find=` link to one named solid. `Plane::XY.revolve` of a radius/station polygon makes a turned part in one call. `hsm gap --scene <model>.step.mesh A B` wants `--scene` before the names. A new model listed in `materials.json` publishes on the next commit and shows on the site after that commit's Render deploy.
 
-Related: [[codex-rollout-shows-the-work]], [[render-deploy-status]], [[what-the-site-draws]].
+Related: [[render-deploy-status]], [[what-the-site-draws]].

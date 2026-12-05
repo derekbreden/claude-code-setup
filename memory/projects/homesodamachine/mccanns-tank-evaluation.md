@@ -25,6 +25,6 @@ In flight since 2026-11-12, and not in the repo. Derek linked HowdyBrewer's McCa
 
 **Not known without the part.** Real dimensions and port threads; whether MDSR-7-10-15 reeds fit its stem and read its float; what its water inlet does at our pump's flow; whether the SV-125 fits its relief port.
 
-Related: [[vendor-howdybrewer-blacklisted]], [[web-research-routes]].
+Related: [[vendor-howdybrewer-blacklisted]].
 
 Index line before its 2026-11-13 trim: Derek's 2026-11-12 questions about a bought McCann's carbonator; Multiplex document links, part numbers, prices, the small tank's scaled size, and what needs the part in hand

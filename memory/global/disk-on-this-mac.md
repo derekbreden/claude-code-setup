@@ -28,9 +28,9 @@ Free disk is the swap ceiling on this 8 GB Apple M3 — disk exhaustion under sw
 
 ### Common safe cross-project cleanup targets
 
-- Archived Claude sessions' `/private/tmp/claude-501/` scratchpads (folders are named by CLI session id; match against `~/Library/Application Support/Claude/claude-code-sessions/*/*/local_*.json` before deleting open sessions).
+- Archived Claude sessions' `/private/tmp/claude-501/` scratchpads (folders are named by CLI session id; match against `~/Library/Application Support/Claude/claude-code-sessions/*/*/local_*.json` before deleting open sessions). macOS empties `/private/tmp` on reboot, wiping session scratchpads and any worktrees there while committed git branches survive in the main checkout's `.git`.
 - `$TMPDIR/puppeteer_dev_chrome_profile-*`, `~/Library/Application Support/Google/GoogleUpdater/crx_cache`, `$TMPDIR/../C/clang/ModuleCache`, `~/.cache/uv`, `brew cleanup`, Chrome/Safari caches, and `~/Library/Caches/com.openai.codex/org.sparkle-project.Sparkle` (clears on Codex restart).
-- `~/Developer/harness-eval` run copies and fixtures ([[harness-eval-rig]]): delete as soon as records and captures are saved.
+- `~/Developer/harness-eval` run copies and fixtures: delete as soon as records and captures are saved.
 - Keep `~/Library/Caches/hsm`, `~/.local/lib/hsm`, `~/.codex/*.sqlite`, and Xcode/iOS simulator runtimes needed by active projects; HSM-specific cache cleanup (`repo-tools cache-gc`) is documented in the HSM repo.
 
 ### `atime` and deletion quirks
@@ -38,4 +38,4 @@ Free disk is the swap ceiling on this 8 GB Apple M3 — disk exhaustion under sw
 - **Access time (`atime`):** On this Mac, a read updates `atime` only while `atime < mtime`. `atime` records the first read after a write, never the last read — do not use `atime` to mean "unused for N days".
 - **`rm` safety checks:** Claude Code refuses `rm -rf $VAR/...` and refuses `rm -rf` on the session's working directory (which persists across compaction). Use literal absolute paths, `"${VAR:?}"`, `find … ! -newer <ref> -delete`, or a short Python loop. Scratch folder names start with `-`, so pass `--` or `./` to `stat`/`ls`/`du`.
 
-Related: [[archived-transcripts-in-icloud]], [[codex-photo-compaction-loop]], [[harness-eval-rig]], [[shell-find-grep-are-wrappers]].
+Related: [[archived-transcripts-in-icloud]], [[shell-find-grep-are-wrappers]].

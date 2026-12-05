@@ -17,4 +17,4 @@ On 2026-11-28, after agreeing that screwing the cold core down was overdue, Dere
 
 I also told him the ten core screws he is moving under the enclosure floor are black-oxide steel (BOM §13, SVLING class 12.9).
 
-The 80 unanswered rows removed from `hardware/concerns.md` are in `git show d19d59a16^:hardware/concerns.md`. That commit carries his words on why: "you're really bad at qualifying what is a legitimate concern and what is not ... You need to TELL ME the concerns". The loose cold core was not among the 80. `hardware/mechanical-qualification/loads-and-retention-review.md` never took the cold core as a load case. Related: [[cold-core-stands-rework-in-flight]].
+The 80 unanswered rows removed from `hardware/concerns.md` are in `git show d19d59a16^:hardware/concerns.md`. That commit carries his words on why: "you're really bad at qualifying what is a legitimate concern and what is not ... You need to TELL ME the concerns". The loose cold core was not among the 80. `hardware/mechanical-qualification/loads-and-retention-review.md` never took the cold core as a load case.

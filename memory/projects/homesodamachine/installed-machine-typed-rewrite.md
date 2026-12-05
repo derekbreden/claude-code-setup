@@ -48,6 +48,6 @@ c8d718b97 typed the tubes: `hsm_layout_data::tube::{Segment, Tube}`; every tube 
 - Keep each numeric expression as written. A typed `f64` re-serialized turns `3` into `3.0`: intermediate bytes only.
 - Adding serde to a crate under `--locked` needs the crate's entry in `tools/hsm/Cargo.lock` edited by hand; `tools/hsm/Cargo.toml` had another session's uncommitted edit, so it stayed out of my commits.
 
-Related: [[what-an-edit-reruns]], [[byte-identity-comparisons]], [[active-process-line]].
+Related: [[what-an-edit-reruns]], [[active-process-line]].
 
 Index line before its 2026-11-13 trim: Derek's 2026-11-12 task, paused: wiring, routes and equipment typed, placement and facts not; the compare harness; never trial with `hsm-print-build --no-publish`

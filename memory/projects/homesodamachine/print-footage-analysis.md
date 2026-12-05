@@ -18,6 +18,6 @@ Found out on 2026-11-11/12 working the white faucet-tip failure on Mark1 (`hardw
 - A phone close-up of a mirror-symmetric part cannot be read for left and right by eye: on this tip I took the crown of the inside edge for a diagonal and placed a mark on the wrong side for two replies. Fitting the layer's sliced outline onto a photo that shows the whole top (homography from the outer rim and the prong corners, `scipy.optimize.least_squares`) settles it; landmarks then carry the answer to the close-ups.
 - No system Python has numpy or OpenCV; a Homebrew `python3 -m venv` with pip numpy, opencv-python-headless and matplotlib installs cleanly.
 
-The scripts for this lived in the session scratchpad, which a reboot empties ([[scratchpad-wiped-on-reboot]]); none of them is in the repo.
+The scripts for this lived in the session scratchpad, which a reboot empties ([[disk-on-this-mac]]); none of them is in the repo.
 
 Index line before its 2026-11-13 trim: full-rate camera segments stay on the printer under /ipcam; register frames on the bed; align a G-code simulation to the tracked head to name each frame's move (2026-11-12)

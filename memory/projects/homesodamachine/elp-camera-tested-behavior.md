@@ -35,6 +35,6 @@ Codex's bench records from the same night hold its own camera measurements on th
 
 A capture path that works from a Claude shell is archived in the repo by SHA: `hardware/reference/kamoer-flow/2026-11-22-topoff-and-sitting/camera/cam.py` at d21402028. An Opus subagent wrote it later on 2026-11-22. It runs PanelCamShot at 2320x1744 with raw luma dumps, writes Codex's frozen controls once the lens has parked, requires the readback to match, and keeps only the sightline columns of each frame. `2026-11-22-topoff-burst-traces` at 6625e0904 keeps every second frame across a pour. On that path the still cup repeated to about 0.01 mL on the near sightline across reopened streams. While a pump ran the surface moved 0.6 to 1.0 mL from frame to frame, and a ripple crossed the sightline about 0.3 s after each 50 ms burst, so single bursts did not resolve.
 
-Related: [[bench-console-sessions]], [[relay-send-to-codex]], [[shell-find-grep-are-wrappers]]
+Related: [[bench-console-sessions]], [[shell-find-grep-are-wrappers]]
 
 Index line before its 2026-11-27 trim: 2026-11-22 live tests: delivered sizes and rates, path-dependent focus, tone settings that shift an edge, 1.2x zoom, which app takes frames from a Claude shell, where the working Claude-side cup reader is archived

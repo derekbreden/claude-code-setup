@@ -26,15 +26,11 @@ Amazon Prime is the default because a Prime listing usually has both. Any other 
 
 ## Project memory
 
-Staged, not agreed: each note below is something an agent saved that is not in the repo. When you use one, ask why it isn't in the repo, and raise it with Derek: put it in the repo with his OK, or drop it.
-
 - [HowdyBrewer blacklisted](vendor-howdybrewer-blacklisted.md) — never recommend howdybrewer.com
-- [Viewer geometry probes](viewer-geometry-probes.md) — a hidden Browser pane reports 0×0 layout, so 3D raycasts miss
 - [Meter aft shoulder in flight](meter-aft-shoulder-in-flight.md) — the Nov 15 corbel exchange, read two ways
 - [Thimble insertion step](thimble-insertion-step.md) — soda tube + TPU thimble go into the bare Westbrass at the bench
 - [Finding recent purchases](finding-recent-purchases.md) — Gmail category:purchases + Amazon order history
 - [Viz pages past 16 panels](viz-page-webgl-limit.md) — one WebGL context per 3D panel
-- [Board change from a worktree](board-change-from-worktree.md) — push.py refuses worktrees; render the fab set at the landed commit; JLCPCB parts API via fetch
 - [iOS tooling on this Mac](ios-simulator-not-ready.md) — Xcode 27.2 + iOS 27.2 & iPhone Duo simulators; physical iPhone/iPad on 27.2.1; Duo screenshot caveats
 - [Defects before thickness](defects-before-thickness.md) — "slivers/defects" means visible bumps, smears, crescents
 - [Publish lock can be held](publish-lock-can-be-held.md) — one script holding .cache/publish-now.lock parks every publish
@@ -45,13 +41,10 @@ Staged, not agreed: each note below is something an agent saved that is not in t
 - [Scoring "more agents"](more-agents-goal.md) — the goal is in AGENTS.md ## Speed; how to score it from Codex rollouts
 - [The active-process line](active-process-line.md) — the product, install guides and the tools that make them stay on the build; finished trials live in Git
 - [Render deploy status & CLI](render-deploy-status.md) — `render` CLI + `~/.config/homesodamachine/render-api-key` for logs, deploys, env vars; APNs `.p8` backups in `~/.config/homesodamachine/apns/`
-- [Byte-identity comparisons](byte-identity-comparisons.md) — why two builds' files differ when code isn't the cause
-- [Run queue duplicates](run-queue-duplicates.md) — a timed-out run call keeps its queue place, so retries pile up
 - [Kernel checks on fine models](kernel-checks-on-fine-models.md) — measure on what /3d shows; some PLANE records are off their triangles; ray-cast inside overlaps
 - [What the site draws](what-the-site-draws.md) — the site lists cad-artifacts.json's website selection
 - [Reuse recorded before-numbers](reuse-recorded-before-numbers.md) — a step's before is usually in the commit that made it; measure only the after
 - [What an edit reruns](what-an-edit-reruns.md) — `hsm-build-plan affected --path` lists the producers an edit reruns
-- [Retired Python in Git](retired-python-in-git.md) — 239a5b9d6 holds the last full Python tree; docs link blob/<sha>/<path>
 - [Retiring published members](retiring-published-members.md) — a deleted part stays in cad-artifacts.json until its lines go; `hsm-pack --prune` has no dry run
 - [Bench console sessions](bench-console-sessions.md) — `hsm-peripheral console-session`
 - [Installed machine typed rewrite](installed-machine-typed-rewrite.md) — Derek's 2026-11-12 task, paused
@@ -64,12 +57,10 @@ Staged, not agreed: each note below is something an agent saved that is not in t
 - [Machine display host render](machine-display-host-render.md) — the display's LVGL screens render on this Mac as the panel draws them; how to rebuild
 - [Site status marks](site-status-marks.md) — the site says broken with a small green check / red x that covers and pushes nothing; issues behind a click
 - [Say "is not routed"](say-is-not-routed.md) — never "can't be" routed or made
-- [Fitted record sweep](fitted-record-sweep.md) — the fitted record and site marks are live
 - [Print book](print-book-sample.md) — "Printing the Machine"; he has not read it; what is unwritten
 - [Published H2C head models](published-h2c-head-models.md) — no whole H2C/H2D toolhead model exists
 - [Float PETG jacket](float-petg-jacket.md) — sealing the Aero float in PETG; September's unprinted shell
 - [PancakeSlicer engine](pancakeslicer-nonplanar-engine.md) — the faucet video's slicer, run here: CLI recipe
-- [Course-field consolidation](course-field-consolidation.md) — faucet trial stages, `sculpted-plate` and production's underside run in plain Rust
 - [Shapes, not bytes](shapes-not-bytes.md) — never a byte-matching goal
 - [Derived-file leftovers](derived-file-leftovers.md) — local print builds and the derive workflow write different bytes
 - [Reading a plate recipe](reading-a-plate-recipe.md) — the cooling-stage marker in plate G-code
@@ -80,15 +71,10 @@ Staged, not agreed: each note below is something an agent saved that is not in t
 - [Say what was held still](say-what-was-held-still.md) — squeezing a feature between parts: measure what a shift would buy, say what was held
 - [Printer send from a Claude session](printer-send-from-claude-session.md) — works since Screen Recording went on for the `claude` row; what to check if it stops
 - [Retiring a fitted coupon](retiring-a-fitted-coupon.md) — evidence commit first, then the fitted row
-- [Regulatory stance in his words](regulatory-stance-lost-paragraph.md) — his April 16 and May 20 words on listings and liability; regulatory.md opens with them
 - [Republishing a print plan](republishing-a-print-plan.md) — re-slice and publish after a mesh change: stale-plan check
-- [Compressing the active repo](compressing-the-active-repo.md) — his 2026-11-20/21 words; four archive tags
 - [ELP camera, tested](elp-camera-tested-behavior.md) — 2026-11-22 live tests: sizes and rates, focus, tone, zoom
-- [History purge 2026-11-27](history-purge-2026-11-27.md) — what left main and where it is kept
-- [Model attribution report](model-attribution-report.md) — the Data artifact of which models wrote main
 - [Callouts on render pictures](render-callouts.md) — scratch payloads need `--payload`; `--json` gives the camera matrix
 - [Silicone printer for the funnel](silicone-printer-for-funnel.md) — his 2026-11-28 ask; no Silicone 40A printer fits the 215 × 190 mm funnel flat; Form 4 $2,625, Form Studio 1 $699, Form 4L $7,125 (no Silicone 40A)
-- [Cold core stands rework](cold-core-stands-rework-in-flight.md) — landed 2026-11-28 in 801819bec; his answer on a test pour is open
 - [Concerns told 2026-11-28](concerns-told-2026-11-28.md) — four told; wet tests landed, two unanswered
 - [Interactive 3D artifact recipe](interactive-3d-artifact-recipe.md) — scene-asset meshes, Blender thinning, base64 .txt for the host
 - [Checking a board's Gerbers](pcb-gerber-check.md) — tscircuit's Gerber subset; cad-venv has shapely; nets and clearances straight from the copper

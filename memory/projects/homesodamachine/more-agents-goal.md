@@ -27,4 +27,4 @@ The goal itself is in the repo: AGENTS.md's Speed section, with the plan in tool
 - 2026-10-31 isn't comparable. The Claude owners did that day's work, and their transcripts are archived to iCloud.
 - The scorer is ratio.py in side-session-notes/local_baa79bfb-b210-431d-835d-45f3afdabc61/.
 
-Related: [[diagnosing-slow-agents]], [[cad-venv-runs-hide-from-pgrep]].
+Related: [[cad-venv-runs-hide-from-pgrep]].

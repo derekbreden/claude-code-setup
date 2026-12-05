@@ -20,6 +20,6 @@ Not usable for clearance: GrabCAD "Bambu H2D" (exterior SLDPRT, inches), the fro
 
 Nothing published places the duct against the tips or models the toolhead underside; that needs Derek's own H2C (his Revopoint MINI 2 scanner is in hardware/ledger/tools.md).
 
-MakerWorld model pages carry `__NEXT_DATA__` whose `design.designExtension.model_files` lists raw file names, sizes and notes without a sign-in; downloads need one. Fetching pages faster than about one every 1.5 s drew Cloudflare's "Just a moment" 403. Related: [[web-research-routes]].
+MakerWorld model pages carry `__NEXT_DATA__` whose `design.designExtension.model_files` lists raw file names, sizes and notes without a sign-in; downloads need one. Fetching pages faster than about one every 1.5 s drew Cloudflare's "Just a moment" 403.
 
 Index line before its 2026-11-13 trim: no whole H2C/H2D toolhead model exists; the duct scan, two hotend STEPs and a fan cover are the usable pieces, behind MakerWorld/GrabCAD sign-in (2026-11-13)

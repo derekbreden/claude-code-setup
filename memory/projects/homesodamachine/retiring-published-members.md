@@ -21,6 +21,6 @@ The order that worked for 26ec4d767:
 
 `hsm-pack --prune` is not this: it deletes the local files of every pointer member the graph no longer declares, for the whole tree, with no dry run. `hsm-pack --write` cuts a new download bundle only when no retained member is absent locally, so with absent members it stops at "bundle remains behind".
 
-Related: [[publish-lock-can-be-held]], [[what-the-site-draws]], [[byte-identity-comparisons]].
+Related: [[publish-lock-can-be-held]], [[what-the-site-draws]].
 
 Index line before its 2026-11-13 trim: a deleted part stays in cad-artifacts.json until its solids/moved/made lines are removed; delete frozen-asset.json too; `hsm-pack --prune` is tree-wide with no dry run (2026-11-11)

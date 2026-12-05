@@ -31,4 +31,4 @@ Most questions about Codex tasks need no rollout file:
 - `~/.codex/thread_history_1.sqlite` (local) holds every task's turns and items, archived ones included: `thread_items` with `item_type='commandExecution'` carries `command`, `aggregatedOutput`, `exitCode`, and `completedAtMs`; `thread_turns` carries start/end times and `rollout_byte_offset`. (A very long task's local history can stop short of its last turns.)
 - `~/.codex/state_5.sqlite` `threads` holds each task's name, last selected `model` and `reasoning_effort`, and `thread_spawn_edges` its helpers. A turn's own model and effort live only in the rollout's `turn_context` record at `rollout_byte_offset`.
 
-Related: [[tracing-provenance-in-transcripts]], [[codex-rollout-shows-the-work]], [[disk-on-this-mac]].
+Related: [[disk-on-this-mac]].

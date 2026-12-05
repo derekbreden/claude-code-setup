@@ -16,4 +16,4 @@ The rule is in AGENTS.md ("Fitted", "History"). The steps are only in two commit
 - **Then look for what the fitted design made unused.** The aft saddle was the last `tie_windows` recipe feature, so the preparer's tie-window step had no user; I removed it (adb683a39). Derek asked "Is this entirely implemented?" and this was the part I had missed when I made the change.
 - My read, not his words: he asks "is this entirely implemented?" right after "Fit is good", so answer it from the model, the site and the print plan (same mesh hash in all three), not from memory.
 
-Related: [[fitted-record-sweep]], [[active-process-line]], [[retiring-published-members]].
+Related: [[active-process-line]], [[retiring-published-members]].

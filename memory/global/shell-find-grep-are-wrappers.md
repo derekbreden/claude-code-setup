@@ -1,6 +1,6 @@
 ---
 name: shell-find-grep-are-wrappers
-description: "In Claude's Bash on this Mac, find and grep are shell functions (bfs and a grep wrapper); bfs rejects relative -newermt dates and the error silently empties $(...) checks"
+description: "In agent shells on this Mac, find and grep are shell functions (bfs and a grep wrapper), zsh quirks apply (set -e no-op, no word-splitting, = and : modifiers), and `until ! pgrep -f X` matches its own shell"
 metadata:
   node_type: memory
   type: feedback
@@ -16,7 +16,7 @@ zsh also has a `log` builtin, so a plain `log show ...` runs that builtin and re
 
 `set -e` does nothing here either: the tool runs each command through zsh `eval`, so `set -e; false; echo x` prints x. On 2026-10-16 a script ran `git apply --cached`, then a working-tree `git apply` that failed (another session had just edited the file), then `git commit`. The commit landed while the working tree lacked the patch, so a later `git commit -- <file>` from the other session would have reverted it. It was repaired with a three-way `git merge-file`.
 
-zsh does not word-split an unquoted variable: `for f in $FILES` runs once with the whole list as one word, while an unquoted `$(...)` result is split, so `mkdir -p $SP/$(dirname $f)` became one mkdir over every path in the list (2026-10-28). A list loop works as a bash array inside `bash -euo pipefail -c '…'`. Claude Code's own safety check refuses `rm -rf "$VAR"` inside such a script because it can't resolve the variable; a fresh scratch directory avoids needing the removal. `timeout` isn't installed.
+zsh does not word-split an unquoted variable: `for f in $FILES` runs once with the whole list as one word, while an unquoted `$(...)` result is split, so `mkdir -p $SP/$(dirname $f)` became one mkdir over every path in the list (2026-10-28). A list loop works as a bash array inside `bash -euo pipefail -c '…'`. Claude Code's own safety check refuses `rm -rf "$VAR"` inside such a script because it can't resolve the variable; a fresh scratch directory avoids needing the removal. `/usr/bin/timeout` is installed.
 
 A word that starts with `=` is zsh EQUALS expansion, a lookup of the command named after it: `echo ===` fails with "== not found", and since the tool runs the line through `eval`, nothing after it runs (2026-10-31). Quote it: `echo '==='`.
 
@@ -25,5 +25,9 @@ A colon right after a variable is a history modifier: in `"+$ref:refs/watch/$nam
 `git grep -E` has no `\b` here: `git grep -l -E '\bVal::'` matched nothing and said nothing, so a count built on it read as zero while `git grep -F 'Val::'` found five files (2026-11-11). `git grep -w -e word`, `git grep -F` and `git grep -P '\b…'` all match, and so does `/usr/bin/grep -E '\b…'`. `git grep -o -P` with a path-shaped pattern over every `.html`, `.js` and `.rs` file was still running after two minutes; over `*.rs` alone, `-E` without `\b` plus a filter afterwards took a second.
 
 zsh applies history modifiers to a bare `$VAR:` too: `git show $C:hardware/x.json` took `:h` as "head of path" and asked git for `.ardware/x.json` (2026-11-20). Write `"${C}:hardware/x.json"`. Inside double quotes it happens too: `"$C:AGENTS.md:108"` takes `:A` (absolute path) and `"$C:tools/x"` takes `:t` (tail), and `git why link` then answers "expected <commit>:<path>:<line[-end]>" (2026-11-26). `"$C:$PATHVAR"` is safe, because `:$` is no modifier.
+
+- **Self-matching `pgrep -f`:** agent shells run commands as `zsh -c "<snapshot> && <command>"`, so `until ! pgrep -f X` matches its own waiting shell and never exits even after `X` ends.
+  Use `pgrep -x <name>`, bracket the first character (`pgrep -f '[f]oo'`), or check `kill -0 "$PID"` directly.
+  Do not stack repeat polling waiters across turns; tie each wait to the real exit condition.
 
 **How to apply:** for age tests that guard a deletion, use `touch -t <stamp> ref` plus `-newer ref`, or call `/usr/bin/find` explicitly. Cross-check repo references with `git grep --untracked`. Run `type find grep rm` before relying on any tool's exact semantics. Chain steps that must stop on failure with `&&`, never `set -e`.

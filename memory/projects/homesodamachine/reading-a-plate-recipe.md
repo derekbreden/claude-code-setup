@@ -22,4 +22,4 @@ Found out on 2026-11-14 while comparing four complete Sculpted faucet plates (Ma
 - Bambu Studio 02.08.02.61 reads the four overhang speeds as points on one curve (wall speed at none, then the 10, 25, 50 and 75 percent points), so a wall with any overhang at all is already slowed. A height range that changes overhang speed on one object makes the slicer rebuild that object's tree supports from the bed.
 - `hsm-gcode view playback SLICE --layers A-B --inline` numbers a stitched plate's layers by its course groups. Wrapped in a bare HTML page, its output plays in the built-in browser from a `file://` path, and `window.__hsmPlayback.seek(t)` moves it.
 
-Related: [[shapes-not-bytes]], [[print-footage-analysis]], [[codex-rollout-shows-the-work]]
+Related: [[shapes-not-bytes]], [[print-footage-analysis]]
