@@ -33,6 +33,7 @@
   "instructions": [
     "~/Developer/claude-code-setup/opencode/memory.md",
     "~/Developer/claude-code-setup/opencode/chrome.md",
+    "~/Developer/claude-code-setup/visuals.md",
   ],
 
   "experimental": {

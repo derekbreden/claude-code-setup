@@ -11,6 +11,7 @@ sessions have: the hooks in [`../hooks/`](../hooks/README.md) and the memory not
 | `desktop-archive/` | A patch to OpenCode Desktop that puts Archive (and Unarchive) first in the Side tabs list's right-click menus and makes the Home list's Archive button work | `patch.py` writes a patched, re-signed copy of `/Applications/OpenCode.app`, swapped in by hand; redone after each update (its README) |
 | `memory.md` | How memory notes are read and written | listed under `instructions` in `~/.config/opencode/opencode.jsonc` |
 | `chrome.md` | How to treat Derek's Chrome | the same `instructions` list |
+| `../visuals.md` | Visual-first communication and sharing captured images | the same `instructions` list |
 | `examples/opencode.jsonc` | `~/.config/opencode/opencode.jsonc`: the model and its context window, the instructions, the Chrome server and the permission rules | hand-curated in place and mirrored here |
 
 A project loads its own memory index with an `instructions` entry in its `opencode.jsonc`, as

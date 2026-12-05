@@ -15,6 +15,7 @@ the CLI both read. Project-specific `MEMORY.md` loading lives in each project's
 | `claude-hooks.py` | | runs Claude Code's command hooks, from `~/.claude/settings.json` and the project's `.claude/settings.json` |
 | `rules/memory-notes.md` | `~/.gemini/config/rules/memory-notes.md` | always on: `../opencode/memory.md`, how the shared memory works |
 | `rules/chrome.md` | `~/.gemini/config/rules/chrome.md` | always on: how to treat Derek's Chrome |
+| `rules/visuals.md` | `~/.gemini/config/rules/visuals.md` | always on: `../visuals.md` plus Antigravity inline embed and gallery-artifact delivery |
 | `mcp_config.json` | `~/.gemini/config/mcp_config.json` | the `hsm` geometry server (`--root ~/Developer/homesodamachine`) and `browse` for Derek's Chrome |
 | `../codex/skills/relay` | `~/.gemini/config/skills/relay` | cross-runtime transcript export and peer relay skill |
 

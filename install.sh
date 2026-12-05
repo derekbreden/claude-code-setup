@@ -7,13 +7,16 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # 1) Slash commands MUST live under ~/.claude/commands/ (no settings entry exists
-#    for them), so symlink each tracked command file into place.
+#    for them), so symlink each tracked command file into place. Global user
+#    instructions live at ~/.claude/CLAUDE.md.
 mkdir -p "$HOME/.claude/commands"
 for cmd in "$REPO"/jsonl2md/commands/*.md; do
   [ -e "$cmd" ] || continue
   ln -sfn "$cmd" "$HOME/.claude/commands/$(basename "$cmd")"
   echo "command  -> ~/.claude/commands/$(basename "$cmd")"
 done
+ln -sfn "$REPO/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
+echo "claude   -> ~/.claude/CLAUDE.md"
 
 # 2) Hooks are referenced by ABSOLUTE PATH from ~/.claude/settings.json (there is
 #    no ~/.claude/hooks/ auto-load). This script keeps them executable and prints
@@ -54,12 +57,13 @@ ln -sfn "$REPO/antigravity/hooks.json" "$HOME/.gemini/config/hooks.json"
 ln -sfn "$REPO/antigravity/mcp_config.json" "$HOME/.gemini/config/mcp_config.json"
 ln -sfn "$REPO/antigravity/rules/memory-notes.md" "$HOME/.gemini/config/rules/memory-notes.md"
 ln -sfn "$REPO/antigravity/rules/chrome.md" "$HOME/.gemini/config/rules/chrome.md"
+ln -sfn "$REPO/antigravity/rules/visuals.md" "$HOME/.gemini/config/rules/visuals.md"
 ln -sfn "$REPO/codex/skills/relay" "$HOME/.gemini/config/skills/relay"
 if [ -L "$HOME/.gemini/config/rules/memory-index.md" ]; then
   rm -f "$HOME/.gemini/config/rules/memory-index.md"
 fi
 echo
-echo "agy      -> ~/.gemini/config/{hooks.json,mcp_config.json,rules/{memory-notes,chrome}.md,skills/relay}"
+echo "agy      -> ~/.gemini/config/{hooks.json,mcp_config.json,rules/{memory-notes,chrome,visuals}.md,skills/relay}"
 
 # 6) The transcript offload is a LaunchAgent: every hour it moves the transcripts
 #    of archived sessions into iCloud Drive and brings back any session that has
