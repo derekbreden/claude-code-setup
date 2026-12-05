@@ -1,0 +1,1 @@
+- [Build environment](build-environment.md) — Homebrew Python vs PlatformIO venv, headless Chrome smooth-scroll quirk, sibling `polite-confessions` path
