@@ -26,6 +26,7 @@ A colon right after a variable is a history modifier: in `"+$ref:refs/watch/$nam
 
 zsh applies history modifiers to a bare `$VAR:` too: `git show $C:hardware/x.json` took `:h` as "head of path" and asked git for `.ardware/x.json` (2026-11-20). Write `"${C}:hardware/x.json"`. Inside double quotes it happens too: `"$C:AGENTS.md:108"` takes `:A` (absolute path) and `"$C:tools/x"` takes `:t` (tail), and `git why link` then answers "expected <commit>:<path>:<line[-end]>" (2026-11-26). `"$C:$PATHVAR"` is safe, because `:$` is no modifier.
 
+- **Tree-walk guard (`walkguard`):** `~/.local/bin/{rg,grep,find,fd,bfs,ugrep,ag}` (installed by `~/Developer/harness/install.sh`) and OpenCode's `shell-tools/bin/{find,grep}` run `tools/walkguard/walkguard`, refusing recursive searches of `$HOME`, `~/Library`, `Mobile Documents`, `/Users`, `/`, or offloaded transcript symlink farms so agents cannot trigger multi-gigabyte iCloud downloads. Use `transcript-index search` for historical transcripts, narrow to one folder, or set `WALKGUARD_ALLOW=1` to override.
 - **Self-matching `pgrep -f`:** agent shells run commands as `zsh -c "<snapshot> && <command>"`, so `until ! pgrep -f X` matches its own waiting shell and never exits even after `X` ends.
   Use `pgrep -x <name>`, bracket the first character (`pgrep -f '[f]oo'`), or check `kill -0 "$PID"` directly.
   Do not stack repeat polling waiters across turns; tie each wait to the real exit condition.

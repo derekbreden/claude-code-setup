@@ -1,34 +1,49 @@
 ---
 name: archived-transcripts-in-icloud
-description: "Archived Claude, Codex, and Antigravity transcripts live in iCloud Drive behind symlinks; reads trigger downloads and os.path.exists hides dataless files; Codex's local sqlite history avoids rollouts"
+description: "Archived Claude, Codex, and Antigravity transcripts live in iCloud Drive behind symlinks; search them locally via transcript-index (SQLite FTS5) instead of reading dataless files"
 metadata:
   type: reference
   model: Antigravity, gemini-4-neon, xhigh effort
 ---
 
-The hourly LaunchAgent `com.derekbredensteiner.transcript-offload` (`~/Developer/harness/offload/transcript_offload.py`, documented in `~/Developer/harness/offload/README.md`) moves archived transcripts idle for 24 hours into `~/Library/Mobile Documents/com~apple~CloudDocs/Agent transcripts/`, leaves symlinks behind, and evicts local copies once uploaded:
+The hourly LaunchAgent `com.derekbredensteiner.transcript-offload` (`~/Developer/harness/offload/transcript_offload.py`, documented in `~/Developer/harness/offload/README.md`) indexes local transcripts into `~/.local/share/transcript-index/index.db`, moves archived files idle for 24 hours into `~/Library/Mobile Documents/com~apple~CloudDocs/Agent transcripts/`, leaves symlinks behind, and evicts local copies once uploaded:
 
-- **Claude Code:** desktop app archives inactive sessions after 1 day; files ≥64 KB move to `Agent transcripts/claude/projects/<project>/`. The desktop app reads only regular files, so an unarchived session's history stays missing until the next run restores it (the CLI reads through symlinks).
+- **Claude Code:** desktop app archives inactive sessions after 1 day; `.jsonl` and `tool-results/*` files ≥64 KB move to `Agent transcripts/claude/projects/<project>/`. Older Claude subagent files (1,036 files from May–Oct 2026) exist only under `Agent transcripts/` because Claude Code pruned their local symlinks. The desktop app reads only regular files; unarchived sessions restore on the next run.
 - **Codex:** rollouts ≥64 KB in `~/.codex/archived_sessions/` move to `Agent transcripts/codex/archived_sessions/`. Unarchiving into `~/.codex/sessions/` restores the file on the next run. September 2026 visualizations sit behind a symlink at `Agent transcripts/codex/visualizations/2026/09`.
-- **Antigravity:** archived conversations (and their child subagents) move `.jsonl`/`.log`/`output.txt` files ≥64 KB under `~/.gemini/antigravity/brain/<uuid>/.system_generated/` to `Agent transcripts/antigravity/brain/`. OpenCode keeps its history in one live SQLite database (`~/.local/share/opencode/opencode.db`) and is not symlink-offloaded.
+- **Antigravity:** archived conversations (and child subagents) move `.jsonl`/`.log`/`output.txt` ≥64 KB under `~/.gemini/antigravity/brain/<uuid>/.system_generated/` to `Agent transcripts/antigravity/brain/`. OpenCode keeps its history in one live SQLite database (`~/.local/share/opencode/opencode.db`) and is not symlink-offloaded.
 
-To bring an unarchived session back immediately (restores run before evictions; `-k` restarts an active run; log at `~/.config/transcript-offload/offload.log`):
+To bring an unarchived session back immediately (`-k` restarts an active run; log at `~/.config/transcript-offload/offload.log`):
 
 ```sh
 launchctl kickstart -k gui/$(id -u)/com.derekbredensteiner.transcript-offload
 ```
 
+### Searching historical transcripts safely (zero iCloud downloads)
+
+Use **`transcript-index`** (or `jsonl2md search`, which delegates to it) against the local SQLite FTS5 index at `~/.local/share/transcript-index/index.db` (`~/Developer/harness/transcript-index/README.md`):
+
+```sh
+transcript-index search "query" --human-only --sort newest   # Derek's own words only
+transcript-index show claude:<uuid> --around 14 --context 5  # read indexed turns locally
+transcript-index drilldown claude:<uuid> --seq 14 --allow-icloud  # hydrate 1 file, read raw JSONL, re-evict
+transcript-index update                                      # incremental local sync (no iCloud downloads)
+transcript-index backfill-icloud                             # safe batched brctl download -> index -> evict
+```
+
+- **Provenance flags (`origin`):** `human`, `queue_op` (Claude `queue-operation` typed messages), `attachment` (prompts with screenshots/files), `wrap_up_button` (agent-written Claude wrap-up clicks — never quote as Derek's words), `agent_brief`, `relay`, `assistant`, `tool`. Pass `--human-only` to restrict to `human`/`queue_op`/`attachment`.
+- **Single-session exports:** `jsonl2md` refuses dataless iCloud files by default; pass `--allow-icloud` to hydrate one file and immediately re-evict it. Archived Codex threads fall back automatically to local SQLite; archived Antigravity conversations fall back automatically to local `conversations_fts`.
+- **Surviving pre-July 2026 sources:** `~/Library/Application Support/Claude/claude-code-sessions/*/*/local_*.json` holds session titles/dates back to 2026-02-27; early `.md` exports live in `~/jsonl2md/samples/` and iCloud `Archive/Developer/may20chats` & `may24chats` (ingested by `transcript-index`). `~/.claude/stats-cache.json` stopped updating on 2026-04-27.
+
+### Local databases per harness (when querying natively)
+
+- **Codex:** `~/.codex/thread_history_1.sqlite` holds every task's turns and items (archived included; `thread_turns.rollout_byte_offset` locates per-turn `turn_context` in raw rollouts), and `~/.codex/state_5.sqlite` holds `threads` and `thread_spawn_edges`.
+- **Antigravity:** `~/.gemini/antigravity/conversation_summaries.db` includes `conversations_fts` (local FTS5 table with `chunk_index >= 0` holding `user_body`/`agent_body` and `chunk_index = -1` holding `archived = 1`).
+- **OpenCode:** `~/.local/share/opencode/opencode.db` (`session_v2`, `session_message`, `session_part`).
+
 ### Avoiding accidental gigabyte downloads
 
-- `os.path.exists` and `os.path.getsize` report dataless iCloud placeholders as if they were local. Check `st_flags & 0x40000000` (`SF_DATALESS`) or `st_blocks * 512` via `os.lstat` before opening a file.
-- Reading through symlinks (`grep -R`, `rg -L`, Python `open`/`seek`) triggers macOS iCloud downloads that continue even after the reading process is killed. Narrow to relevant sessions first (by mtime/size with `os.lstat` or session metadata), read them, and run `brctl evict <path>` afterwards.
-- `~/.claude/stats-cache.json` stopped updating on 2026-04-27 and holds no current usage.
+- `walkguard` (`~/.local/bin/{rg,grep,find,fd,bfs,ugrep,ag}` and OpenCode `shell-tools`) blocks recursive searches over `$HOME`, `~/Library`, `Mobile Documents`, `/Users`, `/`, and offloaded transcript symlink farms (`WALKGUARD_ALLOW=1` bypasses).
+- `os.path.exists` and `os.path.getsize` report dataless iCloud placeholders as local. Check `st_flags & 0x40000000` (`SF_DATALESS`) or `st_blocks * 512` via `os.lstat` before opening a file.
+- Reading through symlinks (`grep -R`, `rg -L`, Python `open`/`seek`) triggers background macOS iCloud downloads that continue even after the reading process is killed. If you ever run a custom iCloud sweep, batch `brctl download` (≤30 files / 250 MB) → wait for `SF_DATALESS` clear → parse → `brctl evict` (with a second evict pass for the ~3% stubborn files).
 
-### Reading Codex history locally without touching rollouts
-
-Most questions about Codex tasks need no rollout file:
-
-- `~/.codex/thread_history_1.sqlite` (local) holds every task's turns and items, archived ones included: `thread_items` with `item_type='commandExecution'` carries `command`, `aggregatedOutput`, `exitCode`, and `completedAtMs`; `thread_turns` carries start/end times and `rollout_byte_offset`. (A very long task's local history can stop short of its last turns.)
-- `~/.codex/state_5.sqlite` `threads` holds each task's name, last selected `model` and `reasoning_effort`, and `thread_spawn_edges` its helpers. A turn's own model and effort live only in the rollout's `turn_context` record at `rollout_byte_offset`.
-
-Related: [[disk-on-this-mac]].
+Related: [[disk-on-this-mac]], [[shell-find-grep-are-wrappers]].
