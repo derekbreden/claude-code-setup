@@ -54,12 +54,17 @@ each hop with its commit, `Model:`, `Experience:`, and `Derek:` trailers.
 git why path/to/file.rs '/^const EXAMPLE/'
 git why PATH:LINE
 git why PATH LINE --rev REV --json
-git why link COMMIT:PATH:LINE[-END] FROM-COMMIT:FROM-PATH:LINE[-END] --note TEXT
+git why link COMMIT:PATH:LINE[-END] FROM-COMMIT:FROM-PATH:LINE[-END] [--from-repo PATH] --note TEXT
+git why link COMMIT:PATH:LINE[-END] https://github.com/OWNER/REPO/blob/SHA/PATH#L1-L5 --note TEXT
 git why origin COMMIT:PATH:LINE[-END] --note TEXT
 ```
 
 - `git why link` attaches a `derived_from` GitHub permalink note on
-  `refs/notes/agent-trace` and pushes, merging concurrent links.
+  `refs/notes/agent-trace` and pushes, merging concurrent links. Pass
+  `--from-repo PATH` (or a GitHub blob permalink) to link a line moved or
+  rewritten across repositories; `git why` resolves matching local checkouts
+  under `GIT_WHY_REPOS`, sibling directories, and `~/Developer/` and continues
+  tracing across repos.
 - `git why origin` records why a line begins in a commit.
 - A checkout fetches both notes refs automatically on its first `git why` run.
   Refresh an existing checkout with
