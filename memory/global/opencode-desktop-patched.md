@@ -8,7 +8,7 @@ metadata:
   modified: 2026-11-28T04:55:36.713Z
 ---
 
-Since 22:51 on 2026-11-27, `/Applications/OpenCode.app` is OpenCode Desktop 2.4.2 patched by `claude-code-setup/opencode/desktop-archive/patch.py` (commits 1b703a0, daf878b, ad6d141). It puts Archive (Unarchive on an archived session) first in both right-click menus of the Side tabs list, the open-tab menu and the recent-session menu, and makes the Home list's stubbed Archive button work. All of them use the service's `session.update` with `archived`, the call behind Cmd+Shift+S ("Archive session"), which works unpatched too.
+Since 22:51 on 2026-11-27, `/Applications/OpenCode.app` is OpenCode Desktop 2.4.2 patched by `harness/opencode/desktop-archive/patch.py` (commits 1b703a0, daf878b, ad6d141). It puts Archive (Unarchive on an archived session) first in both right-click menus of the Side tabs list, the open-tab menu and the recent-session menu, and makes the Home list's stubbed Archive button work. All of them use the service's `session.update` with `archived`, the call behind Cmd+Shift+S ("Archive session"), which works unpatched too.
 
 Derek asked for it in his words: "How do I archive? Archiving is my primary action ...", then "We need that, even if we have to implement ourselves. Take over my screen or do whatever is needed just fix it.", then "Patch the app", then "These two older sessions don't have it?" (the recent-session menu, fixed in daf878b).
 

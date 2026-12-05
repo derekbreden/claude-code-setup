@@ -24,6 +24,6 @@ What I proposed, not yet approved when this was written:
 3. Test: capsules held under dyed water in the vacuum chamber at a partial vacuum (a full one boils the water); bubbles show where a leak is, and dye pushed in on release shows on the white foam through the clear skin. Then weeks in syrup.
 4. The carbonator float after the reservoirs, with a pressure soak of its own.
 
-Related: [[print-book-sample]], [[measure-by-rig-not-by-hand]].
+Related: [[print-book-sample]].
 
 Index line before its 2026-11-13 trim: sealing the Aero float in PETG, opened by Derek 2026-11-13; September's unprinted shell design, skin thickness against float height, the three-capsule plate proposed and awaiting his word

@@ -13,7 +13,7 @@ commits. The compaction summary written before the rename carried the old title,
 `f1e533175` went out with it in its `Session:` trailer. The hook lands and pushes each commit, so
 the trailer stays as pushed.
 
-- `python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py whoami` prints the current title in
+- `python3 ~/Developer/harness/jsonl2md/jsonl2md.py whoami` prints the current title in
   about a second.
 - A title without `(auto-generated)` is one Derek typed.
 

@@ -8,7 +8,7 @@ metadata:
   modified: 2026-11-01T17:15:57.801Z
 ---
 
-Codex tasks don't appear in ListAgents, so SendMessage can't reach them. The route is `python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py send "<task title or thread id>" "<message>" --from "<title>"`.
+Codex tasks don't appear in ListAgents, so SendMessage can't reach them. The route is `python3 ~/Developer/harness/jsonl2md/jsonl2md.py send "<task title or thread id>" "<message>" --from "<title>"`.
 
 On 2026-10-15 that plain send to the live Codex task "faucet tine" returned `[relay] 'faucet tine': no-client-found` and queued nothing. The same send with `--force-relay` returned `accepted into the active turn` (status `steered`), and every later send that way was delivered. To an idle Codex task, `--force-relay` returned `started a new turn`.
 

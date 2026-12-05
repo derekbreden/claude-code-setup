@@ -18,4 +18,3 @@ When Derek asks why agents are taking so long, measure from the raw logs; the cl
 - **2026-10-15, trimesh on whole assemblies:** a nearest-surface survey over 52 solids decoded from `enclosure-assembly.step.mesh` (about 1M triangles, a fresh rtree per pair) froze the Mac for typing within a few minutes while a Codex task was also running. Ray probes on the four enclosure STLs loaded together, and on single pairs, ran in seconds without trouble.
 - **2026-10-07 findings (ASSE 1022 / Drain tube):** agents set `HSM_NO_BUILD_LOCK=1` on most heavy runs, which bypasses `hardware/scripts/_run_lock.py`. That led to about 11 concurrent OpenCASCADE jobs, self-inflicted kills, and 53% of heavy job-hours wasted, followed by a chat-negotiated "CAD slot lease" that left the machine idle about a third of the time.
 
-Related: [[shared-checkout-commits]], [[combined-native-export]], [[footprint]]

@@ -25,4 +25,4 @@ The site's Print tab does not follow the geometry: `print-playbacks/catalog.json
 
 On 2026-11-20 the back-top plan was republished after the rear relief was run to the rim (432455973). Derek answered "Yes, start it" on 2026-11-20 and Mark2 took the corner coupon and its three covers at 16:49 CST as task 1467454877 (`hardware/print-tests/rear-equipment-corner/prints/2026-11-20-mark2/print-job.json`, f71c0b937). His words on the printed article are still to come.
 
-The slicer facts and the trial method above are not in the repo. Related: [[whose-decision-before-keeping]], [[re-recommend-when-findings-change]].
+The slicer facts and the trial method above are not in the repo. Related: whose-decision-before-keeping, [[re-recommend-when-findings-change]].

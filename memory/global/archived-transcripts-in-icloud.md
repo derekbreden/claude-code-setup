@@ -8,7 +8,7 @@ metadata:
   modified: 2026-11-27T06:47:20.737Z
 ---
 
-The desktop app archives a session after a day without activity (Settings → Claude Code → Archive inactive sessions, set to 1 day on 2026-10-28 at Derek's word). Once an archived session has gone a day without a write, the hourly LaunchAgent `com.derekbredensteiner.transcript-offload` (`~/Developer/claude-code-setup/offload/README.md`) moves its transcripts to `iCloud Drive/Agent transcripts/claude/projects/` and leaves symlinks behind. Their local copies are evicted after that.
+The desktop app archives a session after a day without activity (Settings → Claude Code → Archive inactive sessions, set to 1 day on 2026-10-28 at Derek's word). Once an archived session has gone a day without a write, the hourly LaunchAgent `com.derekbredensteiner.transcript-offload` (`~/Developer/harness/offload/README.md`) moves its transcripts to `iCloud Drive/Agent transcripts/claude/projects/` and leaves symlinks behind. Their local copies are evicted after that.
 
 The desktop app reads only regular transcript files, so an archived session shows no history in the app. After it is unarchived, its history stays missing until a run brings the files back. To make that happen now:
 

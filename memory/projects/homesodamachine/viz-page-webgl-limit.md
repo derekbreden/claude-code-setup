@@ -19,4 +19,4 @@ once: the session's scratch copy `viz-trial/page.html`, which the "Move sweep re
 the repo" card carries into `tools/viz`.
 
 **How to apply:** for a page with more than a dozen 3D panels, look at the PNG `shot.mjs` writes,
-not its count, until the shared-renderer change is in `tools/viz`. Related: [[trace-a-face-to-its-cut]].
+not its count, until the shared-renderer change is in `tools/viz`. Related: trace-a-face-to-its-cut.

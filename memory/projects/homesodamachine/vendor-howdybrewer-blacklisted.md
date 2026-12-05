@@ -14,4 +14,3 @@ Never recommend HowdyBrewer (howdybrewer.com) as a place to buy anything, even w
 
 **How to apply:** when sourcing draft/soda/CO2 parts, skip HowdyBrewer offers and look elsewhere. Midwest Beverage (midwestbev.com) is the proven alternative: order MB11053 (four ASSE 1022s) shipped 2026-04-24 and arrived 2026-04-30 by UPS Ground ($28.48 shipping on that order).
 
-Related: [[amazon-chrome-signin]]

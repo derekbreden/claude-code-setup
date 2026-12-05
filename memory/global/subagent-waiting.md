@@ -49,7 +49,7 @@ What the code says (strings and logic read from the 2.1.330 binary):
   timeout a command is moved to the background, not killed.
 - `sleep N` as the first command is blocked from 25 s up; shorter ones pass.
 - Separate from Claude Code's block: Derek's own hook
-  `~/Developer/claude-code-setup/hooks/block-task-sleep-poll.sh` denies, once per session, the
+  `~/Developer/harness/hooks/block-task-sleep-poll.sh` denies, once per session, the
   first Bash command that both sleeps and names a harness `/tasks/<id>.output` file. A wait on
   a run's own redirected output file does not trip it.
 - An async subagent is told only "You will be notified when it completes". Nothing it is shown

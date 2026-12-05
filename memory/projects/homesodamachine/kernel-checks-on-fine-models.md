@@ -15,6 +15,6 @@ Learned porting the enclosure mating-clearance check to the kernel (2026-11-05, 
 - **Manifests are build inputs.** Every Rust genrule in BUILD.bazel lists its crate's Cargo.toml, the workspace Cargo.toml and Cargo.lock; editing enclosure-shell's manifest reruns about ten enclosure steps. A file in `tools/hsm/<crate>/src/bin/` is auto-discovered (edition 2024) with no manifest edit, as kernel's route-preview is, and `_rust_part.check(crate, name, numbers)` builds and runs it.
 - **Independent cross-check.** Möller–Trumbore ray casts in numpy over the npz confirmed every patch gap to ~1e-9 mm. Cast inside the overlap, not at its centroid: ring- and L-shaped overlaps have centroids outside themselves.
 
-Related: [[byte-identity-comparisons]], [[probe-one-step-in-place]].
+Related: [[byte-identity-comparisons]].
 
 Index line before its 2026-11-13 trim: measure pieces on what /3d shows; some PLANE records name planes their triangles are not on, so verify the corners; ray-cast inside overlaps, not at centroids (2026-11-05)

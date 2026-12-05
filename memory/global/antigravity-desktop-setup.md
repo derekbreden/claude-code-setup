@@ -8,7 +8,7 @@ metadata:
   modified: 2026-11-30T08:06:35.990Z
 ---
 
-Derek installed Google's Antigravity desktop app and a Google AI Pro plan on 2026-11-28 and asked: "I'd like to get Antigravity desktop to behave as much like my current harnesses as possible, like with Claude Code and Codex where it just reads everything." Setup lives in `~/Developer/claude-code-setup/antigravity/` (commit 807fa23, pushed) and is linked into `~/.gemini/config/` (hooks.json, mcp_config.json, rules/memory-notes.md, rules/memory-index.md); its README has the event table.
+Derek installed Google's Antigravity desktop app and a Google AI Pro plan on 2026-11-28 and asked: "I'd like to get Antigravity desktop to behave as much like my current harnesses as possible, like with Claude Code and Codex where it just reads everything." Setup lives in `~/Developer/harness/antigravity/` (commit 807fa23, pushed) and is linked into `~/.gemini/config/` (hooks.json, mcp_config.json, rules/memory-notes.md, rules/memory-index.md); its README has the event table.
 
 - Permissions are app settings (Settings > General > Permissions, Advanced > Tool permissions), stored in `~/.gemini/config/config.json` userSettings: Turbo preset, enableTerminalSandbox false, nonWorkspaceFileAccessPolicy ALLOW, globalPermissionGrants allow read_file(*) and write_file(*).
 - The app reads hooks.json and mcp_config.json at launch; rules load live. After Derek's restart that evening the app's conversations ran through the bridge (an underived-measurement note was delivered) and Installed > MCP Servers showed 1.
