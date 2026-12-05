@@ -1,12 +1,12 @@
 # offload
 
-`transcript_offload.py` keeps the transcripts of archived Claude Code and Codex
-sessions in iCloud Drive instead of on this Mac's disk. A Claude Code session
-moves once the desktop app no longer shows it in the sidebar, because it is
-archived or the app has no record of it, and none of its files has been written
-for a day. Its transcripts and spilled tool results of 64 KB or more go to
-`iCloud Drive/Agent transcripts/claude/projects/<project>/` under their
-original relative paths, and a symlink takes each one's place. The app's
+`transcript_offload.py` keeps the transcripts of archived Claude Code, Codex,
+and Antigravity sessions in iCloud Drive instead of on this Mac's disk. A Claude
+Code session moves once the desktop app no longer shows it in the sidebar,
+because it is archived or the app has no record of it, and none of its files has
+been written for a day. Its transcripts and spilled tool results of 64 KB or
+more go to `iCloud Drive/Agent transcripts/claude/projects/<project>/` under
+their original relative paths, and a symlink takes each one's place. The app's
 Settings → Claude Code → Archive inactive sessions decides when an idle session
 leaves the sidebar.
 
@@ -14,6 +14,17 @@ A Codex rollout of 64 KB or more in `~/.codex/archived_sessions` moves to
 `iCloud Drive/Agent transcripts/codex/archived_sessions/` once it has gone a day
 without a write, with a symlink in its place. A rollout the Codex app has
 unarchived into `~/.codex/sessions` gets its file back on the next run.
+
+An Antigravity conversation archived in
+`~/.gemini/antigravity/conversation_summaries.db` (along with its child
+subagents) moves its `.jsonl` logs, `.log` files, and `output.txt` step outputs
+of 64 KB or more under `~/.gemini/antigravity/brain/<uuid>/.system_generated/`
+to `iCloud Drive/Agent transcripts/antigravity/brain/` once all files in that
+directory have gone a day without a write, leaving a symlink in each file's
+place. An unarchived conversation gets its files back on the next run.
+
+OpenCode keeps its session history in one live SQLite database
+(`~/.local/share/opencode/opencode.db`), which is not symlink-offloaded.
 
 Any iCloud copy under `Agent transcripts` is evicted from the disk once iCloud
 reports it uploaded and it has gone a day without a write.

@@ -3,7 +3,8 @@
 Google's Antigravity (desktop app and `agy` CLI) wired to match Claude Code, Codex,
 and OpenCode on this Mac: full local file/command access, shared global rules and
 public global memory, shared guardrail hooks via `hooks-bridge.py`, Chrome control
-through `browse`, the `hsm` geometry server, and the `relay` skill.
+through `browse`, and the `relay` skill. Project-specific MCP servers (such as
+`homesodamachine`'s `hsm` geometry server) live in each repo's `.agents/plugins/`.
 
 Everything global below is linked into `~/.gemini/config/` by [`../install.sh`](../install.sh).
 Project-specific `MEMORY.md` loading lives in each project's `.agents/rules/memory-index.md`.
@@ -17,7 +18,7 @@ Project-specific `MEMORY.md` loading lives in each project's `.agents/rules/memo
 | `rules/memory.md` | `~/.gemini/config/rules/memory.md` | always on: `../rules/memory.md` (public memory layout & commit provenance) |
 | `rules/global-memory.md` | `~/.gemini/config/rules/global-memory.md` | always on: `../memory/global/MEMORY.md` |
 | `rules/chrome.md` | `~/.gemini/config/rules/chrome.md` | always on: `../rules/chrome.md` plus `browse` tool notes |
-| `mcp_config.json` | `~/.gemini/config/mcp_config.json` | `browse` for Derek's Chrome and the `hsm` geometry server (`--root ~/Developer/homesodamachine`) |
+| `mcp_config.json` | `~/.gemini/config/mcp_config.json` | `browse` for Derek's Chrome |
 | `../skills/relay` | `~/.gemini/config/skills/relay` | cross-runtime transcript export and peer relay skill |
 
 The app reads `hooks.json` and `mcp_config.json` when it starts; rules and skills load live.
@@ -56,7 +57,7 @@ for the next model call. Each hook receives JSON on stdin with `session_id` (the
 conversation id, walked via `conversation_summaries.db` so subagents share
 once-per-session markers and skip `UserPromptSubmit`/`Stop`), `transcript_path`, `cwd`,
 `hook_event_name`, and normalized tool names (`run_command` → `Bash`, `write_file` →
-`Write`, `edit_file` → `Edit`, `read_file` → `Read`, with `~` expanded).
+`Write`, `edit_file` → `Edit`/`MultiEdit`, `read_file` → `Read`, with `~` expanded).
 
 State and logs live under `~/.local/state/harness/antigravity-hooks/` (`bridge.jsonl`,
 `transcripts/`, `pending/`). A failure inside the bridge fails open and logs there.

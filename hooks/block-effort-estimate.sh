@@ -6,7 +6,7 @@
 # on any error.
 #
 # Diagnostic log: every invocation appends one JSONL line to
-# $HOME/.claude/hooks/logs/effort-estimate.jsonl with a "status" field
+# ${XDG_STATE_HOME:-$HOME/.local/state}/harness/hooks/logs/effort-estimate.jsonl with a "status" field
 # identifying which code path was taken, so slips can be diagnosed after the
 # fact (grep for status="regex_no_match" to see what got past the pre-filter).
 

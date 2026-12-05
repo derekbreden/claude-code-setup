@@ -66,6 +66,13 @@ def claude_tool(name, args):
         return "Write", {"file_path": expand_path(a.get("Path") or a.get("TargetFile", "")),
                          "content": a.get("Content") if "Content" in a else a.get("CodeContent", "")}
     if name == "edit_file":
+        edits = a.get("Edits")
+        if isinstance(edits, list) and (edits or "Target" not in a):
+            return "MultiEdit", {
+                "file_path": expand_path(a.get("Path", "")),
+                "edits": [{"old_string": e.get("Target", ""), "new_string": e.get("Replacement", "")}
+                          for e in edits if isinstance(e, dict)],
+            }
         return "Edit", {"file_path": expand_path(a.get("Path", "")), "old_string": a.get("Target", ""),
                         "new_string": a.get("Replacement", "")}
     if name == "replace_file_content":
@@ -402,8 +409,13 @@ def main():
     if event == "PostToolUse":
         call = data.get("toolCall") or {}
         tool, tool_input = claude_tool(call.get("name", ""), call.get("args"))
-        extra = {"tool_name": tool, "tool_input": tool_input,
-                 "tool_response": {"error": data.get("error")} if data.get("error") else {}}
+        tool_response = {}
+        if data.get("error"):
+            tool_response["error"] = data["error"]
+        for key in ("result", "output", "stdout", "stderr"):
+            if key in data and data[key] is not None:
+                tool_response[key] = data[key]
+        extra = {"tool_name": tool, "tool_input": tool_input, "tool_response": tool_response}
         outcomes = fire("PostToolUse", tool, extra, ctx)
         notes = [o.get("block") or o.get("context") for o in outcomes if o.get("block") or o.get("context")]
         if notes:

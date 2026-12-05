@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep the transcripts of archived Claude Code and Codex sessions in iCloud Drive.
+"""Keep the transcripts of archived Claude Code, Codex, and Antigravity sessions in iCloud Drive.
 
 A Claude Code session is offloaded once none of its files has been written for
 --hours and the desktop app no longer shows it in the sidebar: the app has it
@@ -12,6 +12,16 @@ A Codex rollout of 64 KB or more in ~/.codex/archived_sessions moves the same
 way once it has gone --hours without a write, under "Agent
 transcripts/codex/archived_sessions". A rollout the Codex app has unarchived
 into ~/.codex/sessions gets its file back on the next run.
+
+An Antigravity conversation archived in ~/.gemini/antigravity/conversation_summaries.db
+(and its child subagents) moves .jsonl, .log, and output.txt files of 64 KB or
+more under ~/.gemini/antigravity/brain/<uuid>/.system_generated/ into "Agent
+transcripts/antigravity/brain" once all files there have gone --hours without a
+write, leaving symlinks in place. Unarchived conversations get their files back
+on the next run.
+
+OpenCode stores sessions in a single live SQLite database
+(~/.local/share/opencode/opencode.db) and is not symlink-offloaded.
 
 Any copy under "Agent transcripts" that iCloud reports uploaded, and that has
 also gone --hours without a write, is evicted from this disk.

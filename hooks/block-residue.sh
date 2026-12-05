@@ -21,7 +21,7 @@
 # live calibration the principle is distilled from.
 #
 # Diagnostic log: every invocation appends one JSONL line to
-# $HOME/.claude/hooks/logs/residue.jsonl with a "status" field.
+# ${XDG_STATE_HOME:-$HOME/.local/state}/harness/hooks/logs/residue.jsonl with a "status" field.
 
 set -euo pipefail
 
@@ -176,20 +176,29 @@ if ! printf '%s\n' "$new_content" | grep -qE "$pattern"; then
   exit 0
 fi
 
-# Window: ±600 chars around the first match position. Position-based rather
-# than line-based, so very long unbroken paragraphs still get the match in view.
-window=$(printf '%s' "$new_content" | awk -v pat="$pattern" '
+# Window: ±600 bytes around the first match position, widened to whitespace so
+# slicing never splits a multi-byte UTF-8 character. LC_ALL=C avoids macOS BSD
+# awk's `towc: multibyte conversion failure` when substr() walks across UTF-8
+# punctuation (e.g. em/en-dashes). `|| true` keeps the hook fail-open.
+window=$(printf '%s' "$new_content" | LC_ALL=C awk -v pat="$pattern" '
   { full = full $0 "\n" }
   END {
     if (match(full, pat)) {
       start = RSTART - 600
       if (start < 1) start = 1
+      while (start > 1 && substr(full, start-1, 1) !~ /[ \t\r\n]/) start--
       end = RSTART + RLENGTH + 600
       if (end > length(full)) end = length(full)
+      while (end < length(full) && substr(full, end+1, 1) !~ /[ \t\r\n]/) end++
       print substr(full, start, end - start + 1)
     }
   }
-')
+' 2>/dev/null || true)
+
+if [[ -z "$window" ]]; then
+  log_status "window_empty"
+  exit 0
+fi
 
 api_key_file="$HOME/.claude/anthropic_api_key"
 if [[ ! -f "$api_key_file" ]]; then

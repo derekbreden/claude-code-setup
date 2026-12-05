@@ -11,6 +11,7 @@ Codex, and Antigravity.
 | `inkling-thinking/` | Plugin keeping Inkling 2 Mini's thinking blocks across steps | symlinked into `~/.config/opencode/plugins/` by `install.sh` |
 | `desktop-archive/` | Patch to OpenCode Desktop putting Archive/Unarchive first in Side tabs menus and wiring the Home Archive button | `patch.py` writes a patched, re-signed `/Applications/OpenCode.app`, reapplied after updates (see its README) |
 | `examples/opencode.jsonc` | Mirror of `~/.config/opencode/opencode.jsonc` (models, `rules/` + global `MEMORY.md` instructions, `chrome`/`browse` MCP, permission guards) | hand-curated in place and mirrored here |
+| `../skills/relay` | Cross-runtime transcript export and peer relay skill | symlinked into `~/.config/opencode/skills/relay` by `install.sh` (`inline-mobile` is picked up automatically from `~/.agents/skills/`) |
 
 A project loads its own memory index via an `instructions` entry in its `opencode.jsonc`
 pointing to `~/Developer/harness/memory/projects/<project>/MEMORY.md`.
