@@ -64,7 +64,20 @@ from urllib.request import Request, urlopen
 from live_relay import (DeliveryError, cloud_address, cloud_ids, receiver_mode, send_claude, send_cloud,
                         send_codex)
 
-DEFAULT_CWD = "/Users/derekbredensteiner/Developer/homesodamachine"
+def _detect_default_cwd():
+    try:
+        top = subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"],
+            stderr=subprocess.DEVNULL, text=True, timeout=2,
+        ).strip()
+        if top:
+            return top
+    except Exception:
+        pass
+    return os.getcwd()
+
+
+DEFAULT_CWD = _detect_default_cwd()
 META_ROOT = os.path.expanduser("~/Library/Application Support/Claude/claude-code-sessions")
 SESSIONS_ROOT = os.path.expanduser("~/.claude/sessions")
 VSCODE_WS_STORAGE = os.path.expanduser("~/Library/Application Support/Code/User/workspaceStorage")

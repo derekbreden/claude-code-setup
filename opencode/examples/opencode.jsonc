@@ -28,12 +28,14 @@
     },
   },
 
-  // What Claude Code supplies on its own: how memory notes work, and how to treat Derek's Chrome.
+  // Shared global rules and global memory index from ~/Developer/harness.
   // A project's own opencode.jsonc loads that project's MEMORY.md index.
   "instructions": [
-    "~/Developer/claude-code-setup/opencode/memory.md",
-    "~/Developer/claude-code-setup/opencode/chrome.md",
-    "~/Developer/claude-code-setup/visuals.md",
+    "~/Developer/harness/rules/working-with-derek.md",
+    "~/Developer/harness/rules/commits-and-provenance.md",
+    "~/Developer/harness/rules/memory.md",
+    "~/Developer/harness/memory/global/MEMORY.md",
+    "~/Developer/harness/rules/chrome.md",
   ],
 
   "experimental": {
@@ -49,6 +51,18 @@
         "environment": {
           "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         },
+      },
+      "browse": {
+        "type": "local",
+        "command": [
+          "/Users/derekbredensteiner/.local/bin/browse",
+          "mcp"
+        ],
+        "cwd": "/Users/derekbredensteiner",
+        "pool": true,
+        "environment": {
+          "OPENCODE_BROWSER_RUNTIME": "auto-update"
+        }
       },
     },
   },

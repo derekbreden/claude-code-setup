@@ -12,7 +12,7 @@
 
 set -euo pipefail
 
-LOG_FILE="$HOME/.claude/hooks/logs/effort-estimate.jsonl"
+LOG_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/harness/hooks/logs/effort-estimate.jsonl"
 mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
 
 # Append one JSONL line to the log. Fail-open on any error so the hook never

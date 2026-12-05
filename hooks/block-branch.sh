@@ -51,7 +51,7 @@ printf '%s' "$cmd" | perl -ne 'if (/(?:^|[;&|(])\s*git\s+push\b.*?(?:-u|--set-up
 
 # Once per session. Derive a stable per-session key (transcript filename, else
 # session id), and if this session has already been nudged, step aside.
-STATE_DIR="$HOME/.claude/hooks/state"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/harness/hooks/state"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 find "$STATE_DIR" -type f -name 'branch-blocked-*' -mtime +7 -delete 2>/dev/null || true
 

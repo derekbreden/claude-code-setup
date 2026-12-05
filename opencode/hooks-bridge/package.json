@@ -1,5 +1,5 @@
 {
-  "name": "claude-hooks",
+  "name": "hooks-bridge",
   "version": "1.0.0",
   "type": "module",
   "exports": {

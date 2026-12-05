@@ -1,27 +1,18 @@
-# claude-code-setup
+# harness
 
-My Claude Code customizations for macOS, plus the Codex half of the relay and the OpenCode
-half of the hooks. Claude Code sessions and Codex tasks work this machine, and the relay
-spans both: either one can read the other's clean transcript, and either one can
-send a message into the other. Claude sessions that are not on this machine — running
-in the cloud from the desktop app's Code tab, or bridged from another computer — are
-read and messaged the same way, through their cloud records. Native messaging is
-preferred within each runtime; the relay supplies cross-runtime delivery and a fallback
-when native tools are absent. OpenCode sessions run the same hooks and read the same memory
-notes; the relay does not reach them. One `install.sh` wires it all into the three clients.
+Derek's cross-harness agent setup for **Claude Code**, **Codex**, **OpenCode**, and **Antigravity** on macOS: shared global rules, public global and project memory, guardrail hooks and bridges, cross-runtime session relay (`jsonl2md`), line-provenance tracking (`git-why`), universal calibration rooms, shared skills, and hourly iCloud transcript offloading. One [`install.sh`](install.sh) wires everything into all four clients.
 
-| Folder | What it is | How it reaches the client |
+| Folder | What it is | How it reaches the clients |
 | --- | --- | --- |
-| `hooks/` | Bash guardrail hooks (Stop, PreToolUse, PostToolUse, UserPromptSubmit) — effort estimates, residue, etc. | referenced by absolute path from `~/.claude/settings.json` |
-| `jsonl2md/` | Session export, the cross-runtime `board`/`send` verbs, `delta`/`watch`, and the `/relay` + `/relay-send` commands (`commands/`, doc in `SALON.md`) | `jsonl2md.py` is a CLI; `commands/*.md` are symlinked into `~/.claude/commands/` |
-| `codex/` | The Codex `relay` skill: read either runtime's transcript, send into either runtime | symlinked into `~/.codex/skills/relay/` |
-| `opencode/` | The plugin that runs these hooks inside OpenCode, the plugin that gives its shell Claude Code's `grep` and `find`, the plugin that keeps Inkling 2 Mini's thinking between steps, and the memory and Chrome instructions its sessions get (doc in `opencode/README.md`) | the plugins are symlinked into `~/.config/opencode/plugins/`; the instructions are named in `~/.config/opencode/opencode.jsonc` |
-| `offload/` | Moves archived sessions' transcripts into iCloud Drive behind symlinks and evicts the local copies (doc in `offload/README.md`) | an hourly LaunchAgent rendered from `launchd/` |
-
-The mechanisms differ by design: Claude hooks are discovered through `settings.json`,
-Claude slash commands under `~/.claude/commands/`, Codex skills under
-`~/.codex/skills/`, OpenCode plugins under `~/.config/opencode/plugins/`, and the offload job
-by launchd. `install.sh` performs all five registrations.
+| `rules/` | Canonical global rules (`working-with-derek.md`, `commits-and-provenance.md`, `memory.md`, `chrome.md`) | imported by `claude/CLAUDE.md` (`~/.claude/CLAUDE.md`), `antigravity/rules/` (`~/.gemini/config/rules/`), `~/.config/opencode/opencode.jsonc`, and rendered into `codex/AGENTS.md` (`~/.codex/AGENTS.md`) |
+| `memory/` | Public global memory (`memory/global/`) and public project memory (`memory/projects/<project>/`); private repos like `biography` stay local outside `harness` | global index loaded by all four harnesses; public project folders symlinked into `~/.claude/projects/<encoded-cwd>/memory` by `install.sh` |
+| `calibration/` | Universal calibration rooms (`Principle.md`, `principle/{You,Framing,Memory,Provenance}.md`) | read by the global residue and memory hooks |
+| `hooks/` | Shared guardrail hooks (`warn-elevation-write`, `block-memory-write`, `block-branch`, `block-task-sleep-poll`, `block-effort-estimate`, `block-residue`) | configured in `~/.claude/settings.json`, run natively by Claude Code and via `hooks-bridge` in OpenCode and Antigravity |
+| `skills/` | Cross-harness skills (`relay/`, `inline-mobile/`) | `relay` symlinked into `~/.codex/skills/` and `~/.gemini/config/skills/`; `inline-mobile` into `~/.agents/skills/` |
+| `tools/git-why/` | Standalone Rust `git why` binary following Agent Trace `refs/notes/agent-trace` and `refs/notes/model` across rewrites | built and installed to `~/.local/bin/git-why` by `install.sh` |
+| `jsonl2md/` | Session exporter, `whoami` trailer helper, cross-runtime `board`/`send` relay, and Claude `/relay` + `/relay-send` commands (`SALON.md`) | symlinked at `~/.local/bin/jsonl2md`; `commands/*.md` into `~/.claude/commands/` |
+| `claude/`, `codex/`, `opencode/`, `antigravity/` | Thin client adapters (`CLAUDE.md`, `AGENTS.extra.md` + `ultra-review.md`, `hooks-bridge` / `shell-tools` / `inkling-thinking` plugins, `hooks-bridge.py` + `hooks.json` + `mcp_config.json`) | registered by `install.sh` |
+| `offload/` + `launchd/` | Moves archived Claude, Codex, and Antigravity transcripts into iCloud Drive behind symlinks and evicts local copies | hourly LaunchAgent rendered and loaded by `install.sh` |
 
 ## Install
 
@@ -29,13 +20,4 @@ by launchd. `install.sh` performs all five registrations.
 ./install.sh
 ```
 
-Symlinks every `jsonl2md/commands/*.md` into `~/.claude/commands/`, the Codex relay skill
-into `~/.codex/skills/`, the OpenCode plugins into `~/.config/opencode/plugins/`, ensures
-the hooks are executable, prints the base path to reference them from
-`~/.claude/settings.json`, and renders and loads the transcript-offload LaunchAgent.
-Re-runnable. The `settings.json` hook entries and `~/.config/opencode/opencode.jsonc` are
-hand-curated and not rewritten by the script.
-
-See [`jsonl2md/SALON.md`](jsonl2md/SALON.md) for the `/relay` pull shortcut — bringing one
-session's clean transcript into another — the `delta`/`watch` tools behind it, and the
-cross-runtime channel between Claude and Codex.
+Re-runnable. Updates every symlink, renders `codex/AGENTS.md` from `rules/` + `memory/global/MEMORY.md` + `codex/AGENTS.extra.md`, builds `~/.local/bin/git-why` when sources change, links `~/.local/bin/jsonl2md`, links public project memory directories, and reloads the transcript-offload LaunchAgent. Hand-curated `~/.claude/settings.json` and `~/.config/opencode/opencode.jsonc` stay preserved and are mirrored in `hooks/examples/settings.json` and `opencode/examples/opencode.jsonc`.

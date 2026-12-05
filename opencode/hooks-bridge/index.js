@@ -1,4 +1,4 @@
-// Runs Claude Code's command hooks inside OpenCode.
+// Runs the shared harness command hooks inside OpenCode.
 //
 // ~/.claude/settings.json and a project's .claude/settings.json name command hooks by event.
 // This plugin runs those same commands at OpenCode's matching points and gives each one the
@@ -11,7 +11,7 @@ import os from "node:os"
 import path from "node:path"
 
 const HOME = os.homedir()
-const STATE = path.join(process.env.XDG_STATE_HOME || path.join(HOME, ".local", "state"), "opencode-claude-hooks")
+const STATE = path.join(process.env.XDG_STATE_HOME || path.join(HOME, ".local", "state"), "harness", "opencode-hooks")
 const TRANSCRIPTS = path.join(STATE, "transcripts")
 const LOG = path.join(STATE, "bridge.jsonl")
 const EXTRA_PATH = ["/opt/homebrew/bin", "/usr/local/bin"]
@@ -286,7 +286,7 @@ function addToResult(result, note) {
 // ---- the plugin ---------------------------------------------------------------------------
 
 export default {
-  id: "claude-hooks",
+  id: "hooks-bridge",
   async setup(ctx) {
     const sessions = new Map()
     const verdicts = new Map()

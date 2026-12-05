@@ -1,9 +1,9 @@
 ---
 trigger: always_on
-description: Derek is a visual learner; prefer visuals and always share captured verification images as inline thumbnails or clickable galleries/links
+description: Derek's global preferences, visual-first communication, captured-image sharing, shared checkouts, and writing discipline
 ---
 
-@[Visual communication](~/Developer/claude-code-setup/visuals.md)
+@[Working with Derek](~/Developer/harness/rules/working-with-derek.md)
 
 In Antigravity:
 - When sharing captured images inline, create a compact (`<= 450px` tall) self-contained

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The first memory write of a session bounces once to homesodamachine's
+# The first memory write of a session bounces once to harness's
 # calibration/principle/Memory.md: what memory on this laptop is for. Every
 # later memory write in that session goes through. The deny is the only
 # PreToolUse outcome whose message reaches the model, so the one bounce is the
@@ -18,10 +18,10 @@ input=$(cat)
 [[ "$input" == *"/memory/"* ]] || exit 0
 
 file_path=$(printf '%s' "$input" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty')
-[[ "$file_path" == "$HOME/.claude/projects/"*"/memory/"* ]] || exit 0
+[[ "$file_path" == "$HOME/.claude/projects/"*"/memory/"* || "$file_path" == "$HOME/Developer/harness/memory/"* ]] || exit 0
 
 session_id=$(printf '%s' "$input" | jq -r '.session_id // empty')
-state="$HOME/.claude/hooks/state"
+state="${XDG_STATE_HOME:-$HOME/.local/state}/harness/hooks/state"
 marker="$state/memory-calibrated-${session_id:-nosession}"
 [[ -e "$marker" ]] && exit 0
 
@@ -29,7 +29,7 @@ mkdir -p "$state"
 touch "$marker"
 find "$state" -type f -name 'memory-calibrated-*' -mtime +7 -delete 2>/dev/null || true
 
-jq -n --arg room "$HOME/Developer/homesodamachine/calibration/principle/Memory.md" '{
+jq -n --arg room "$HOME/Developer/harness/calibration/principle/Memory.md" '{
   "hookSpecificOutput": {
     "hookEventName": "PreToolUse",
     "permissionDecision": "deny",

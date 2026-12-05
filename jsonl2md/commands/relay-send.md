@@ -1,7 +1,7 @@
 ---
 description: Deliver a message into another live Claude Code session or Codex task when the user asks you to send it. An agent the user only names, describes or relays is context, not a recipient. The write half of /relay.
 argument-hint: <target session or task title> — <message to deliver>
-allowed-tools: Bash(python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py:*)
+allowed-tools: Bash(python3 ~/Developer/harness/jsonl2md/jsonl2md.py:*), Bash(jsonl2md:*)
 ---
 
 Send a message into another of the user's agents. Request: **$ARGUMENTS**
@@ -20,7 +20,7 @@ bug it is hunting — tell the user and let them decide whether it goes further.
 its own conversation with the user; a message lands there as a turn the user did not write and
 pulls that agent off what the user is saying to it.
 
-1. Resolve the exact target with `python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py board`.
+1. Resolve the exact target with `jsonl2md board`.
    The roster includes both runtimes. For an ambiguous title, use its id or `--kind claude|codex`.
    If the intended target is unclear, ask rather than guessing.
 2. Use a native tool when available: Claude peers use `SendMessage`; Codex tasks use
@@ -32,7 +32,7 @@ pulls that agent off what the user is saying to it.
 3. For cross-runtime delivery, run:
 
    ```sh
-   python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py send "<target>" "<message>" --from "<your task title>"
+   jsonl2md send "<target>" "<message>" --from "<your task title>"
    ```
 
    If a suggested native tool is unavailable, `--force-relay` selects the live script

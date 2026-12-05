@@ -19,8 +19,10 @@ const REMOTE_NOTES: &str = "refs/notes/agent-trace-remote";
 const MODEL_NOTES: &str = "refs/notes/model";
 /// The `related` link type naming the line a range was rewritten from.
 const DERIVED_FROM: &str = "derived_from";
-/// The metadata namespace holding a link's note.
-const NAMESPACE: &str = "com.homesodamachine";
+/// The metadata namespace holding a new link's note.
+const NAMESPACE: &str = "git-why";
+/// Legacy namespace still present on historical Home Soda Machine notes.
+const LEGACY_NAMESPACE: &str = "com.homesodamachine";
 /// How many hops a trail may take before it counts as a loop.
 const MAX_HOPS: usize = 32;
 const NULL_SHA: &str = "0000000000000000000000000000000000000000";
@@ -195,13 +197,23 @@ fn records(root: &str, commit: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn record_note(record: &Value) -> Option<String> {
+    let meta = record["metadata"].as_object()?;
+    for ns in [NAMESPACE, LEGACY_NAMESPACE] {
+        if let Some(s) = meta.get(ns).and_then(|v| v["note"].as_str()) {
+            return Some(s.to_string());
+        }
+    }
+    meta.values().find_map(|v| v["note"].as_str().map(str::to_string))
+}
+
 /// The line a recorded link says this commit's line was rewritten from.
 fn derived_from(records: &[Value], commit: &str, path: &str, line: u64) -> Option<Link> {
     for record in records {
         if record["vcs"]["revision"].as_str() != Some(commit) {
             continue;
         }
-        let note = record["metadata"][NAMESPACE]["note"].as_str().map(str::to_string);
+        let note = record_note(record);
         for file in record["files"].as_array().into_iter().flatten() {
             if file["path"].as_str() != Some(path) {
                 continue;
@@ -472,4 +484,36 @@ fn now_rfc3339() -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rem / 3_600, rem % 3_600 / 60, rem % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_generic_and_legacy_namespaces() {
+        let rev = "1111111111111111111111111111111111111111";
+        let legacy = json!({
+            "vcs": {"revision": rev},
+            "metadata": {"com.homesodamachine": {"note": "ported from python"}},
+            "files": [{"path": "a.rs", "conversations": [{
+                "ranges": [{"start_line": 10, "end_line": 12}],
+                "related": [{"type": "derived_from", "url": "https://github.com/derekbreden/homesodamachine/blob/2222222222222222222222222222222222222222/a.py#L4-L6"}]
+            }]}]
+        });
+        let got = derived_from(&[legacy], rev, "a.rs", 11).expect("legacy link");
+        assert_eq!(got.note.as_deref(), Some("ported from python"));
+        assert_eq!(got.from, Some(("2222222222222222222222222222222222222222".into(), "a.py".into(), 5)));
+
+        let generic = json!({
+            "vcs": {"revision": rev},
+            "metadata": {"git-why": {"note": "introduced here"}},
+            "files": [{"path": "b.md", "conversations": [{
+                "ranges": [{"start_line": 1, "end_line": 3}]
+            }]}]
+        });
+        let got = derived_from(&[generic], rev, "b.md", 2).expect("generic origin");
+        assert_eq!(got.note.as_deref(), Some("introduced here"));
+        assert_eq!(got.from, None);
+    }
 }

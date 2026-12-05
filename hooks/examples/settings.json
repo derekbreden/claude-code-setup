@@ -6,12 +6,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/Developer/claude-code-setup/hooks/warn-elevation-write.sh",
+            "command": "$HOME/Developer/harness/hooks/warn-elevation-write.sh",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "$HOME/Developer/claude-code-setup/hooks/block-memory-write.sh",
+            "command": "$HOME/Developer/harness/hooks/block-memory-write.sh",
             "timeout": 10
           }
         ]
@@ -21,12 +21,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/Developer/claude-code-setup/hooks/block-branch.sh",
+            "command": "$HOME/Developer/harness/hooks/block-branch.sh",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "$HOME/Developer/claude-code-setup/hooks/block-task-sleep-poll.sh"
+            "command": "$HOME/Developer/harness/hooks/block-task-sleep-poll.sh"
           }
         ]
       }
@@ -36,19 +36,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/Developer/claude-code-setup/hooks/block-effort-estimate.sh",
+            "command": "$HOME/Developer/harness/hooks/block-effort-estimate.sh",
             "timeout": 15
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/Developer/claude-code-setup/hooks/note-pick-text.sh",
-            "timeout": 10
           }
         ]
       }
@@ -59,13 +48,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/Developer/claude-code-setup/hooks/block-residue.sh",
+            "command": "$HOME/Developer/harness/hooks/block-residue.sh",
             "timeout": 70
-          },
-          {
-            "type": "command",
-            "command": "$HOME/Developer/claude-code-setup/hooks/block-underived-measurement.sh",
-            "timeout": 12
           }
         ]
       }

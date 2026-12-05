@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Runs Claude Code's command hooks inside Google's Antigravity, the app and the CLI.
+"""Runs the shared harness command hooks inside Google's Antigravity (app and CLI).
 
 ~/.claude/settings.json and a project's .claude/settings.json name command hooks by event.
 ~/.gemini/config/hooks.json calls this script at Antigravity's matching points, and the script
 gives each of those hooks the JSON Claude Code sends, so one set of hook scripts serves Claude
 Code, OpenCode and Antigravity. README.md has the table of events and what is not carried.
 
-usage (from ~/.gemini/config/hooks.json): claude-hooks.py <PreToolUse|PostToolUse|PreInvocation|Stop>
+usage (from ~/.gemini/config/hooks.json): hooks-bridge.py <PreToolUse|PostToolUse|PreInvocation|Stop>
 
 Antigravity's JSON arrives on stdin and its answer goes to stdout:
 - PreToolUse: a hook's deny or ask becomes Antigravity's decision, with the hook's reason.
@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 
 HOME = os.path.expanduser("~")
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"),
-                     "antigravity-claude-hooks")
+                     "harness", "antigravity-hooks")
 LOG = os.path.join(STATE, "bridge.jsonl")
 MAX_STOP_BLOCKS = 5
 EXTRA_PATH = [os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]

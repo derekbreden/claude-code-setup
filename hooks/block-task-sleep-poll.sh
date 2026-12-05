@@ -37,7 +37,7 @@ printf '%s' "$flat" | grep -Eq '^[[:space:]]*(echo|printf)([[:space:]]|$)' && ex
 printf '%s' "$flat" | grep -Eq '(^|[;&|( ])sleep[[:space:]]+[0-9.]' || exit 0
 printf '%s' "$flat" | grep -Eq '/tasks/[A-Za-z0-9_-]+\.output|/\.system_generated/(steps/[0-9]+/output\.txt|tasks/task-[0-9]+\.log)' || exit 0
 
-STATE_DIR="$HOME/.claude/hooks/state"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/harness/hooks/state"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 find "$STATE_DIR" -type f -name 'task-sleep-poll-*' -mtime +7 -delete 2>/dev/null || true
 

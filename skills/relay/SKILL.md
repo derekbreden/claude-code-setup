@@ -10,7 +10,7 @@ messaging when the caller can reach the target that way. The script provides tra
 exports, a shared roster, and live delivery across the two runtimes.
 
 ```sh
-J=~/Developer/claude-code-setup/jsonl2md/jsonl2md.py
+J=~/Developer/harness/jsonl2md/jsonl2md.py
 ```
 
 ## Who is here

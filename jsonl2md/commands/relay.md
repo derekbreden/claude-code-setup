@@ -2,7 +2,7 @@
 description: Pull other agents' clean transcripts INTO this one — Claude Code sessions and Codex tasks alike, rendered with jsonl2md and read in. Local only; no cross-session messaging.
 argument-hint: <source session title(s) or hint>
 disable-model-invocation: true
-allowed-tools: Bash(python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py:*), Read
+allowed-tools: Bash(python3 ~/Developer/harness/jsonl2md/jsonl2md.py:*), Bash(jsonl2md:*), Read
 ---
 
 Relay the contents of the user's other agents INTO this one. Two runtimes work this machine — **Claude Code sessions** and **Codex tasks** — and both are readable the same way: render the clean transcript with our shared exporter and read it into context. There is NO cross-session messaging here — you never write to or notify those sessions, you just read their transcripts off disk.
@@ -12,7 +12,7 @@ Request: **$ARGUMENTS**
 Steps:
 
 1. **Find them.** Run:
-   `python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py board`
+   `jsonl2md board`
    That is one roster across both runtimes, with a `RUNTIME` column saying which each title
    belongs to. **A title absent from one runtime is not a missing session — it is a session in
    the other one**, so read the whole board before reporting anything unfindable.
@@ -21,12 +21,12 @@ Steps:
 2. **Render each clean transcript.** The verb follows the runtime the board named.
 
    A **Claude** session:
-   `python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py export-session "<matched title>" --out /tmp`
+   `jsonl2md export-session "<matched title>" --out /tmp`
    It prints the path of the `.md` it wrote. For a very long one, instead grab the tail:
-   `python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py delta "<matched title>" --tail 40`
+   `jsonl2md delta "<matched title>" --tail 40`
 
    A **Codex** task:
-   `python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py export-codex-session "<matched title>" --out /tmp`
+   `jsonl2md export-codex-session "<matched title>" --out /tmp`
    with the same tail shortcut: `export-codex-session "<matched title>" --tail 40`
 
    Both tails print to stdout — no file. To carry a long transcript whole rather than only its

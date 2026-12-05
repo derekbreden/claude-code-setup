@@ -20,7 +20,9 @@ session_id=$(printf '%s' "$input" | jq -r '.session_id // "nosession"')
 
 base=$(basename "$file_path")
 if [[ "$base" != "CLAUDE.md" && "$base" != "AGENTS.md" && "$base" != "GEMINI.md" \
-      && "$file_path" != "$HOME/Developer/homesodamachine/calibration/"* \
+      && "$file_path" != *"/calibration/"* \
+      && "$file_path" != "$HOME/Developer/harness/rules/"*.md \
+      && "$file_path" != "$HOME/Developer/harness/codex/"*.md \
       && "$file_path" != *"/.agents/rules/"*.md \
       && "$file_path" != "$HOME/.gemini/config/rules/"*.md ]]; then
   exit 0
@@ -38,6 +40,6 @@ jq -n --arg f "$file_path" '{
   "hookSpecificOutput": {
     "hookEventName": "PreToolUse",
     "permissionDecision": "deny",
-    "permissionDecisionReason": ("You are writing to \($f) — the elevation every future session reads as Derek. A rule wanting to be written here is usually a TODO for a gap in the repo: the fix that holds is the artifact — changed geometry, a tool, code that teaches by example (calibration/Principle.md). `git why <path>:<line>` prints what was seen and said when a line was put there. If this write truly belongs at this elevation, repeat the same call and it will go through.")
+    "permissionDecisionReason": ("You are writing to \($f) — the elevation every future session reads as Derek. A rule wanting to be written here is usually a TODO for a gap in the repo: the fix that holds is the artifact — changed geometry, a tool, code that teaches by example (~/Developer/harness/calibration/Principle.md). `git why <path>:<line>` prints what was seen and said when a line was put there. If this write truly belongs at this elevation, repeat the same call and it will go through.")
   }
 }'

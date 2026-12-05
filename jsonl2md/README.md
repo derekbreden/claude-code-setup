@@ -150,7 +150,7 @@ the same as the titled half.
 ### Who you are: `whoami`
 
 ```sh
-python3 ~/Developer/claude-code-setup/jsonl2md/jsonl2md.py whoami
+python3 ~/Developer/harness/jsonl2md/jsonl2md.py whoami
 ```
 
 Run from inside an agent session, it prints that session's own title — the name a

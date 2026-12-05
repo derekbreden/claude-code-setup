@@ -16,7 +16,7 @@
 # it; a bare stage-2 verdict reaches an agent only when stage 3 fails.
 #
 # Residue = the author going beyond describing what is, to explain, defend, or
-# narrate. See $HOME/Developer/homesodamachine/calibration/Principle.md for the
+# narrate. See $HOME/Developer/harness/calibration/Principle.md for the
 # discipline; principle/You.md and principle/Framing.md alongside it carry the
 # live calibration the principle is distilled from.
 #
@@ -25,9 +25,9 @@
 
 set -euo pipefail
 
-CALIBRATION_DIR="$HOME/Developer/homesodamachine/calibration"
-LOG_FILE="$HOME/.claude/hooks/logs/residue.jsonl"
-WARNED_DIR="$HOME/.claude/hooks/state"
+CALIBRATION_DIR="$HOME/Developer/harness/calibration"
+LOG_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/harness/hooks/logs/residue.jsonl"
+WARNED_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/harness/hooks/state"
 mkdir -p "$(dirname "$LOG_FILE")" "$WARNED_DIR" 2>/dev/null || true
 
 log_status() {
@@ -111,7 +111,7 @@ esac
 # invented, what he said before it reached the tree — so it carries rationale
 # by design.
 case "$file_path" in
-  "$HOME"/.claude/projects/*/memory/*)
+  "$HOME"/.claude/projects/*/memory/*|"$HOME"/Developer/harness/memory/*)
     log_status "skipped_memory" "$(jq -nc --arg file "$file_path" '{file: $file}')"
     exit 0
     ;;
