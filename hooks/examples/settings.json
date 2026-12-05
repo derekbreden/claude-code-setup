@@ -8,11 +8,6 @@
             "type": "command",
             "command": "$HOME/Developer/harness/hooks/warn-elevation-write.sh",
             "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/Developer/harness/hooks/block-memory-write.sh",
-            "timeout": 10
           }
         ]
       },

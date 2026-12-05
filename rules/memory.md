@@ -27,10 +27,9 @@ shared across Claude Code, Codex, OpenCode, and Antigravity:
 ## What memory is for and how to write a note
 
 Memory holds ground truth about this Mac, tools, external references, and
-cross-session in-flight state that the repository does not already record (see
-`~/Developer/harness/calibration/principle/Memory.md` on why corrections mark
-repo gaps rather than memory rules). Before relying on a note that names a file,
-function, or flag, verify it still exists.
+cross-session in-flight state that the repository does not already record.
+Before relying on a note that names a file, function, or flag, verify it still
+exists.
 
 Each note is one file holding one topic with this frontmatter:
 
