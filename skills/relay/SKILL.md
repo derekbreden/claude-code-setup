@@ -1,6 +1,6 @@
 ---
 name: relay
-description: Read another agent's full transcript, or send a message into one, across all four runtimes on this machine — Claude Code, Codex, OpenCode, and Antigravity. Use when the user asks to relay, to read an entire/full task or session, to see only what they and the agent said, or asks you to tell, ask or coordinate with another agent. An agent the user only names, describes or relays is context, not a recipient. Not for a quick status snapshot of your own work.
+description: Read another agent's transcript or send a message across Claude Code, Codex, OpenCode, and Antigravity. Use when the user asks to relay, read a full session, see only what they and the agent said, or message/coordinate with another agent. Named/relayed agents are context, not recipients. Not for a quick status snapshot of your own work.
 ---
 
 # Relay
@@ -52,7 +52,9 @@ removed.
 
 Every export contains user-authored messages and visible agent prose in order. Reasoning,
 thinking blocks, commands, tool calls and outputs, developer/system context, synthetic
-updates, and peer delivery envelopes are omitted.
+updates, and peer delivery envelopes are omitted. In particular, `export-codex-session` is
+dialogue-only and omits tool outputs and attachment messages — inspect the thread's raw
+rollout JSONL when you need those.
 
 ## When to send
 
@@ -105,7 +107,9 @@ How `jsonl2md send` delivers by target runtime:
 Same-runtime Claude→Claude and Codex→Codex calls redirect to the native tool without sending;
 pass `--force-relay` when that native tool is unavailable in your tool list. A failed live send
 never queues for later delivery. Exit status 2 means delivery is uncertain: inspect the receiver
-before retrying. Never repeat an accepted send while waiting for an answer.
+before retrying. Never repeat an accepted send while waiting for an answer. If a Codex send fails
+with `Errno 61` (stale `~/.codex/ipc/ipc.sock` while Codex Desktop isn't listening), reopen the
+thread or tell the user rather than retrying blindly.
 
 A title that exists in more than one runtime fails loud rather than guessing; pass
 `--kind claude|codex|opencode|antigravity` or a stable id to disambiguate. Cloud record ids work

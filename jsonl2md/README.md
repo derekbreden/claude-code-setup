@@ -359,8 +359,3 @@ The `---` lines render as horizontal rules in standard Markdown viewers; `# User
 - **Cloud reads cost a network round trip**, and the Keychain fallback's OAuth refresh writes
   back to Keychain. `JSONL2MD_NO_CLOUD=1` disables cloud calls.
 - **No license file.** Treat it as a reference implementation; copy what's useful.
-
-## Samples
-
-`samples/` has two real exports — `Professor - done` and `Chief of Staff - Beta Testers` — as
-`.md` files.

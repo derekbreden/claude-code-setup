@@ -4,7 +4,7 @@
   // The open-weight 27B model this app is set up for, served by its lab.
   "model": "thinkingmachines/thinkingmachines/Inkling-2-Mini",
 
-  // Each key is read from its own file. Claude's is the one the hooks use.
+  // Each key is read from its own file.
   "providers": {
     // Every model here runs at max effort on every request. A body entry is sent whatever the
     // app's effort picker says, so a lower pick does not lower it.
@@ -44,14 +44,6 @@
 
   "mcp": {
     "servers": {
-      // Derek's running Chrome on this Mac, through chrome://inspect/#remote-debugging.
-      "chrome": {
-        "type": "local",
-        "command": ["/usr/local/bin/npx", "-y", "chrome-devtools-mcp@1.14.0", "--autoConnect"],
-        "environment": {
-          "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        },
-      },
       "browse": {
         "type": "local",
         "command": [
@@ -90,20 +82,5 @@
     { "action": "shell", "resource": "rm -fr *", "effect": "ask" },
     { "action": "shell", "resource": "rm -r *", "effect": "ask" },
     { "action": "shell", "resource": "rm -R *", "effect": "ask" },
-
-    // Chrome: reading a page and navigating run without asking. Anything that acts on a page asks.
-    { "action": "chrome_*", "resource": "*", "effect": "ask" },
-    { "action": "chrome_list_pages", "resource": "*", "effect": "allow" },
-    { "action": "chrome_select_page", "resource": "*", "effect": "allow" },
-    { "action": "chrome_new_page", "resource": "*", "effect": "allow" },
-    { "action": "chrome_navigate_page", "resource": "*", "effect": "allow" },
-    { "action": "chrome_wait_for", "resource": "*", "effect": "allow" },
-    { "action": "chrome_take_snapshot", "resource": "*", "effect": "allow" },
-    { "action": "chrome_take_screenshot", "resource": "*", "effect": "allow" },
-    { "action": "chrome_hover", "resource": "*", "effect": "allow" },
-    { "action": "chrome_list_console_messages", "resource": "*", "effect": "allow" },
-    { "action": "chrome_get_console_message", "resource": "*", "effect": "allow" },
-    { "action": "chrome_list_network_requests", "resource": "*", "effect": "allow" },
-    { "action": "chrome_get_network_request", "resource": "*", "effect": "allow" },
   ],
 }
