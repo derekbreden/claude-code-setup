@@ -1,7 +1,6 @@
 # calibration
 
-Universal agent calibration rooms shared across Derek's repositories and read by
-the global residue hook in [`../hooks/`](../hooks/README.md).
+Universal agent calibration rooms shared across Derek's repositories.
 
 - [`Principle.md`](Principle.md) distills [`principle/You.md`](principle/You.md)
   and [`principle/Framing.md`](principle/Framing.md): examples beat rules, and
